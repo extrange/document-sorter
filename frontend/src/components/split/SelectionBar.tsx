@@ -1,13 +1,17 @@
 import type { ReactNode } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { Ban, ChevronDown, Plus, Undo2, X } from "lucide-react";
-import type { Segment } from "@/api/types";
+import { Ban, ChevronDown, LoaderCircle, Plus, RotateCcw, RotateCw, Undo2, X } from "lucide-react";
+import type { PageRotationMode, Segment } from "@/api/types";
 import { segmentColor } from "@/lib/colors";
 import { cn } from "@/lib/utils";
 
 interface SelectionBarProps {
   documents: Segment[];
   selectedCount: number;
+  rotating?: boolean;
+  rotationDisabled?: boolean;
+  canResetRotation?: boolean;
+  onRotate: (mode: PageRotationMode) => void;
   onAssign: (documentId: string) => void;
   onNewDocument: () => void;
   onExclude: () => void;
@@ -18,6 +22,10 @@ interface SelectionBarProps {
 export function SelectionBar({
   documents,
   selectedCount,
+  rotating = false,
+  rotationDisabled = false,
+  canResetRotation = false,
+  onRotate,
   onAssign,
   onNewDocument,
   onExclude,
@@ -40,6 +48,12 @@ export function SelectionBar({
           <span className="whitespace-nowrap text-[11.5px] font-medium">
             {selectedCount === 1 ? "page selected" : "pages selected"}
           </span>
+          {rotating ? (
+            <LoaderCircle
+              className="size-3.5 animate-spin text-[#8fd0c4]"
+              aria-label="Rotating selected pages"
+            />
+          ) : null}
         </div>
 
         <div className="hidden h-5 w-px bg-[#435049] sm:block" aria-hidden="true" />
@@ -94,6 +108,35 @@ export function SelectionBar({
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
 
+        <div
+          role="group"
+          aria-label="Rotate selected pages"
+          aria-busy={rotating}
+          className="flex items-center gap-0.5 rounded-md border border-[#526059] bg-[#2a3630] p-0.5"
+        >
+          <RotationAction
+            label="Rotate selected pages left 90 degrees"
+            disabled={rotationDisabled}
+            onClick={() => onRotate("left")}
+          >
+            <RotateCcw className="size-3.5" />
+          </RotationAction>
+          <RotationAction
+            label="Rotate selected pages right 90 degrees"
+            disabled={rotationDisabled}
+            onClick={() => onRotate("right")}
+          >
+            <RotateCw className="size-3.5" />
+          </RotationAction>
+          <RotationAction
+            label="Reset rotation on selected pages"
+            disabled={rotationDisabled || !canResetRotation}
+            onClick={() => onRotate("reset")}
+          >
+            <span className="text-[10px] font-semibold tabular-nums">0°</span>
+          </RotationAction>
+        </div>
+
         <SelectionAction onClick={onNewDocument}>
           <Plus className="size-3.5" />
           <span className="hidden sm:inline">Move to new document</span>
@@ -116,6 +159,31 @@ export function SelectionBar({
         </SelectionAction>
       </div>
     </div>
+  );
+}
+
+function RotationAction({
+  label,
+  disabled,
+  onClick,
+  children,
+}: {
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={label}
+      title={label}
+      className="grid size-7 place-items-center rounded text-[#eef2ee] transition-colors hover:bg-[#3a4841] disabled:cursor-not-allowed disabled:opacity-35"
+    >
+      {children}
+    </button>
   );
 }
 

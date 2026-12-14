@@ -47,7 +47,7 @@ def _write_json_atomic(path: Path, payload: dict) -> None:
     temp.replace(path)
 
 
-def _read_page_cache(path: Path) -> dict | None:
+def read_page_cache(path: Path) -> dict | None:
     if not path.exists():
         return None
     try:
@@ -331,7 +331,7 @@ def run_ocr_job(
         pages_done = sum(
             1
             for page_number in range(1, page_count + 1)
-            if _read_page_cache(page_cache_path(settings, document_id, page_number)) is not None
+            if read_page_cache(page_cache_path(settings, document_id, page_number)) is not None
         )
         if pages_done:
             _update_progress(
@@ -349,7 +349,7 @@ def run_ocr_job(
                     return
 
                 cache_path = page_cache_path(settings, document_id, page_number)
-                cached = _read_page_cache(cache_path)
+                cached = read_page_cache(cache_path)
                 if cached is None:
                     started = time.perf_counter()
                     if page_number == 1:
@@ -402,7 +402,7 @@ def run_ocr_job(
         )
         pages_data = []
         for page_number in range(1, page_count + 1):
-            cached = _read_page_cache(page_cache_path(settings, document_id, page_number))
+            cached = read_page_cache(page_cache_path(settings, document_id, page_number))
             if cached is None:
                 raise PdfError(f"Missing OCR data for page {page_number}.")
             pages_data.append(cached)

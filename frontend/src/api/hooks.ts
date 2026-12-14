@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
-import type { DocumentDetail } from "@/api/types";
+import type { DocumentDetail, PageRotationMode } from "@/api/types";
 
 export const queryKeys = {
   health: ["health"] as const,
@@ -8,6 +8,9 @@ export const queryKeys = {
   list: ["documents", "list"] as const,
   detail: (id: string) => ["documents", "detail", id] as const,
   splitYaml: (id: string) => ["documents", "yaml", id] as const,
+  pageText: (id: string, page: number, version: string) =>
+    ["documents", id, "page-text", page, version] as const,
+  pageTexts: (id: string) => ["documents", id, "page-text"] as const,
 };
 
 export function useHealth() {
@@ -45,6 +48,16 @@ export function useSplitYaml(id: string, enabled: boolean) {
   });
 }
 
+export function usePageText(id: string, page: number, version: string, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.pageText(id, page, version),
+    queryFn: ({ signal }) => api.getPageText(id, page, signal),
+    enabled: enabled && Boolean(id) && page > 0,
+    staleTime: 0,
+    retry: false,
+  });
+}
+
 export function useDocument(id: string | undefined) {
   return useQuery({
     queryKey: queryKeys.detail(id ?? ""),
@@ -69,6 +82,7 @@ function useDocumentMutation<TVariables>(
     onSuccess: (document) => {
       queryClient.setQueryData(queryKeys.detail(document.id), document);
       void queryClient.invalidateQueries({ queryKey: queryKeys.list });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.pageTexts(document.id) });
     },
   });
 }
@@ -87,6 +101,13 @@ export function useSetPageRotation() {
   return useDocumentMutation(
     ({ id, page, rotation }: { id: string; page: number; rotation: number }) =>
       api.setPageRotation(id, page, rotation),
+  );
+}
+
+export function useRotatePages() {
+  return useDocumentMutation(
+    ({ id, pages, mode }: { id: string; pages: number[]; mode: PageRotationMode }) =>
+      api.rotatePages(id, pages, mode),
   );
 }
 

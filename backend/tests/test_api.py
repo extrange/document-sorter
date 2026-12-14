@@ -157,6 +157,88 @@ def test_manual_page_rotation(settings, sample_pdf: Path) -> None:
         _wait_for_page_ocr(client, document_id)
 
 
+def test_page_text_and_batch_rotation(settings, sample_pdf: Path) -> None:
+    app = create_app(settings)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/documents",
+            files={"file": ("sample.pdf", sample_pdf.read_bytes(), "application/pdf")},
+        )
+        document_id = response.json()["id"]
+
+        response = client.get(f"/api/documents/{document_id}/pages/1/text")
+        assert response.status_code == 409, response.text
+
+        client.post(f"/api/documents/{document_id}/ocr", json={"force": False})
+        assert _wait_for_ocr(client, document_id)["ocr"]["status"] == "done"
+
+        response = client.get(f"/api/documents/{document_id}/pages/1/text")
+        assert response.status_code == 200, response.text
+        text = response.json()
+        assert text["page"] == 1
+        assert text["engine"] == "mock"
+        assert text["image_width"] > 0
+        assert text["image_height"] > 0
+        assert text["lines"][0]["text"] == "Mock OCR text for page 1"
+        assert text["lines"][0]["score"] > 0.9
+        assert len(text["lines"][0]["box"]) == 4
+        assert text["average_score"] > 0.9
+
+        app.state.database.add_stale_page(document_id, 1)
+        response = client.get(f"/api/documents/{document_id}/pages/1/text")
+        assert response.status_code == 409, response.text
+        response = client.post(
+            f"/api/documents/{document_id}/pages/rotate",
+            json={"pages": [1], "mode": "right"},
+        )
+        assert response.status_code == 409, response.text
+        app.state.database.remove_stale_page(document_id, 1)
+
+        response = client.post(
+            f"/api/documents/{document_id}/pages/rotate",
+            json={"pages": [1, 3], "mode": "right"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["page_rotations"] == {"1": 90, "3": 90}
+        _wait_for_page_ocr(client, document_id)
+
+        response = client.get(f"/api/documents/{document_id}/files/ocr.pdf")
+        rotated_path = Path(settings.data_dir) / "batch-rotated-ocr.pdf"
+        rotated_path.write_bytes(response.content)
+        rotated = fitz.open(rotated_path)
+        try:
+            assert [page.rotation for page in rotated] == [90, 0, 90]
+            assert "Mock OCR text for page 1" in rotated[0].get_text()
+            assert "Mock OCR text for page 3" in rotated[2].get_text()
+        finally:
+            rotated.close()
+
+        response = client.post(
+            f"/api/documents/{document_id}/pages/rotate",
+            json={"pages": [1, 3], "mode": "reset"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["page_rotations"] == {}
+        _wait_for_page_ocr(client, document_id)
+
+        response = client.get(f"/api/documents/{document_id}/files/ocr.pdf")
+        rotated_path.write_bytes(response.content)
+        rotated = fitz.open(rotated_path)
+        try:
+            assert [page.rotation for page in rotated] == [0, 0, 0]
+        finally:
+            rotated.close()
+
+        response = client.post(
+            f"/api/documents/{document_id}/pages/rotate",
+            json={"pages": [4], "mode": "right"},
+        )
+        assert response.status_code == 404
+
+        response = client.get(f"/api/documents/{document_id}/pages/4/text")
+        assert response.status_code == 404
+
+
 def test_exclusions_and_duplicate_validation(settings, sample_pdf: Path) -> None:
     app = create_app(settings)
     with TestClient(app) as client:

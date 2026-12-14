@@ -18,7 +18,10 @@ from ..schemas import (
     DocumentSummary,
     MessageResponse,
     OcrStartRequest,
+    PageRotationBatch,
     PageRotationUpdate,
+    PageText,
+    PageTextLine,
     SplitImportRequest,
     SplitImportResponse,
     SplitState,
@@ -29,7 +32,7 @@ from ..services.exporting import (
     create_segment_pdf,
     safe_filename,
 )
-from ..services.ocr_pipeline import split_from_row
+from ..services.ocr_pipeline import page_cache_path, read_page_cache, split_from_row
 from ..services.pdf import (
     PdfError,
     apply_page_rotations,
@@ -252,6 +255,145 @@ def _page_image(request: Request, document_id: str, page_number: int, *, kind: s
         media_type="image/jpeg",
         headers={"Cache-Control": "no-cache"},
     )
+
+
+@router.get("/{document_id}/pages/{page_number}/text", response_model=PageText)
+def page_text(request: Request, document_id: str, page_number: int) -> PageText:
+    row = _get_row(request, document_id)
+    if page_number < 1 or page_number > row["page_count"]:
+        raise HTTPException(status_code=404, detail="Page not found.")
+    if row["ocr_status"] != "done":
+        raise HTTPException(status_code=409, detail="Finish OCR before reading page text.")
+    if page_number in parse_stale_pages(row["ocr_stale_pages_json"]):
+        raise HTTPException(
+            status_code=409,
+            detail="OCR is still updating this page. Wait for it to finish.",
+        )
+
+    settings = _settings(request)
+    payload = read_page_cache(page_cache_path(settings, document_id, page_number))
+    if payload is None:
+        raise HTTPException(status_code=404, detail="OCR text is not available for this page.")
+    return _page_text_from_cache(payload, page_number)
+
+
+def _page_text_from_cache(payload: dict, page_number: int) -> PageText:
+    lines: list[PageTextLine] = []
+    for item in payload.get("lines", []):
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            score = float(item.get("score") or 0.0)
+        except (TypeError, ValueError):
+            score = 0.0
+        box: list[float] = []
+        raw_box = item.get("box")
+        if isinstance(raw_box, list) and len(raw_box) == 4:
+            try:
+                box = [float(value) for value in raw_box]
+            except (TypeError, ValueError):
+                box = []
+        lines.append(PageTextLine(text=text, score=score, box=box))
+
+    def _dimension(name: str) -> int:
+        try:
+            return max(0, int(payload.get(name) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    scores = [line.score for line in lines if line.score > 0]
+    return PageText(
+        page=page_number,
+        engine=str(payload.get("engine") or ""),
+        image_width=_dimension("image_width"),
+        image_height=_dimension("image_height"),
+        lines=lines,
+        average_score=round(sum(scores) / len(scores), 4) if scores else None,
+    )
+
+
+@router.post("/{document_id}/pages/rotate", response_model=DocumentDetail)
+def rotate_pages(
+    request: Request,
+    document_id: str,
+    payload: PageRotationBatch,
+) -> DocumentDetail:
+    row = _get_row(request, document_id)
+    pages = sorted(set(payload.pages))
+    for page in pages:
+        if page < 1 or page > row["page_count"]:
+            raise HTTPException(status_code=404, detail=f"Page {page} not found.")
+    if row["ocr_status"] != "done":
+        raise HTTPException(status_code=409, detail="Finish OCR before rotating pages.")
+
+    pending = set(parse_stale_pages(row["ocr_stale_pages_json"]))
+    blocked = [page for page in pages if page in pending]
+    if blocked:
+        label = ", ".join(str(page) for page in blocked)
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"OCR is still updating page{'s' if len(blocked) != 1 else ''} {label}. "
+                "Wait for it to finish."
+            ),
+        )
+
+    database = _database(request)
+    settings = _settings(request)
+    folder = settings.documents_dir / document_id
+    ocr_pdf = folder / "ocr.pdf"
+    if not ocr_pdf.exists():
+        raise HTTPException(status_code=409, detail="The OCR PDF is not ready.")
+
+    rotations = parse_page_rotations(row["page_rotations_json"])
+    previous = row["page_rotations_json"]
+    changed: list[int] = []
+    for page in pages:
+        current = rotations.get(page, 0)
+        if payload.mode == "reset":
+            target = 0
+        else:
+            delta = 90 if payload.mode == "right" else 270
+            target = (current + delta) % 360
+        if target:
+            rotations[page] = target
+        else:
+            rotations.pop(page, None)
+        if target != current:
+            changed.append(page)
+
+    if not changed:
+        return document_detail(database.get(document_id), settings)
+
+    database.update(
+        document_id,
+        page_rotations_json=json.dumps({str(page): value for page, value in rotations.items()}),
+    )
+
+    paths = document_paths(settings, document_id)
+    if paths["oriented"].exists():
+        base = paths["oriented"]
+    elif paths["stripped"].exists():
+        base = paths["stripped"]
+    else:
+        base = paths["source"]
+    try:
+        apply_page_rotations(ocr_pdf, base, rotations)
+    except PdfError as exc:
+        database.update(document_id, page_rotations_json=previous)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    for page in changed:
+        for name in ("thumbnails", "previews"):
+            (folder / name / f"{page:05d}.jpg").unlink(missing_ok=True)
+        page_cache_path(settings, document_id, page).unlink(missing_ok=True)
+        database.add_stale_page(document_id, page)
+    for page in changed:
+        request.app.state.ocr_worker.enqueue_page(document_id, page)
+    return document_detail(database.get(document_id), settings)
 
 
 @router.put("/{document_id}/pages/{page_number}/rotation", response_model=DocumentDetail)

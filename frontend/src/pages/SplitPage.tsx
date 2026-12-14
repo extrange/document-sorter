@@ -4,8 +4,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, LoaderCircle, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/api/client";
-import { queryKeys, useDocument, useRetryPageOcr, useSetPageRotation } from "@/api/hooks";
-import type { Segment } from "@/api/types";
+import {
+  queryKeys,
+  useDocument,
+  useRetryPageOcr,
+  useRotatePages,
+  useSetPageRotation,
+} from "@/api/hooks";
+import type { PageRotationMode, Segment } from "@/api/types";
 import { DocumentDrawer } from "@/components/split/DocumentDrawer";
 import { DocumentSidebar } from "@/components/split/DocumentSidebar";
 import { PageGrid } from "@/components/split/PageGrid";
@@ -60,6 +66,7 @@ export function SplitPage() {
   const { split, update, flush, replaceFromServer, retry, saveStatus, saveError } = draft;
   const setPageRotation = useSetPageRotation();
   const retryPageOcr = useRetryPageOcr();
+  const rotatePages = useRotatePages();
 
   const [view, setView] = useState<SplitView>("source");
   const [filter, setFilter] = useState<SplitFilter>({ kind: "all" });
@@ -77,6 +84,12 @@ export function SplitPage() {
   const pageCount = doc?.page_count ?? 0;
   const documents = split?.documents ?? [];
   const pageRotations = doc?.page_rotations;
+  const selectedRotationBlocked = Boolean(
+    doc?.page_ocr.pending_pages.some((page) => selectedPages.has(page)),
+  );
+  const canResetSelectionRotation = [...selectedPages].some(
+    (page) => (pageRotations?.[String(page)] ?? 0) !== 0,
+  );
   const imageVersion = useMemo(() => {
     if (!pageRotations) return "0";
     const entries = Object.entries(pageRotations).sort(
@@ -243,6 +256,27 @@ export function SplitPage() {
     update((current) => unassignPages(current, pages));
     clearSelection();
     toast.message(`${pages.length} ${pluralize(pages.length, "page")} unassigned`);
+  };
+
+  const rotateSelection = (mode: PageRotationMode) => {
+    const pages = [...selectedPages].sort((left, right) => left - right);
+    if (!pages.length) return;
+    rotatePages.mutate(
+      { id, pages, mode },
+      {
+        onSuccess: () => {
+          const label = `${pages.length} ${pluralize(pages.length, "page")}`;
+          toast.success(mode === "reset" ? `Reset rotation on ${label}` : `${label} rotated`, {
+            description: "Re-reading the affected pages with OCR. Other pages are unchanged.",
+          });
+        },
+        onError: (error) => {
+          toast.error("Could not rotate the selected pages", {
+            description: getErrorMessage(error),
+          });
+        },
+      },
+    );
   };
 
   const selectDocument = (documentId: string) => {
@@ -570,6 +604,10 @@ export function SplitPage() {
       <SelectionBar
         documents={documents}
         selectedCount={selectedPages.size}
+        rotating={rotatePages.isPending}
+        rotationDisabled={rotatePages.isPending || selectedRotationBlocked}
+        canResetRotation={canResetSelectionRotation}
+        onRotate={rotateSelection}
         onAssign={assignSelection}
         onNewDocument={moveSelectionToNew}
         onExclude={excludeSelection}
@@ -583,6 +621,7 @@ export function SplitPage() {
         page={previewPage}
         pageCount={pageCount}
         imageVersion={imageVersion}
+        documentVersion={doc.updated_at}
         rotation={previewPage ? (pageRotations?.[String(previewPage)] ?? 0) : 0}
         rotating={setPageRotation.isPending}
         ocrPending={previewPage ? doc.page_ocr.pending_pages.includes(previewPage) : false}

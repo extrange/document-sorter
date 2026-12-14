@@ -68,6 +68,23 @@ export interface PageOcrInfo {
   errors: Record<string, string>;
 }
 
+export type PageRotationMode = "left" | "right" | "reset";
+
+export interface PageTextLine {
+  text: string;
+  score: number;
+  box: number[];
+}
+
+export interface PageText {
+  page: number;
+  engine: string;
+  image_width: number;
+  image_height: number;
+  lines: PageTextLine[];
+  average_score: number | null;
+}
+
 export interface DocumentDetail extends DocumentSummary {
   split: SplitState;
   validation: ValidationInfo;

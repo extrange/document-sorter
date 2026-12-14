@@ -2,6 +2,8 @@ import type {
   DocumentDetail,
   DocumentSummary,
   HealthInfo,
+  PageRotationMode,
+  PageText,
   SplitImportResponse,
   SplitUpdatePayload,
 } from "@/api/types";
@@ -127,6 +129,14 @@ export const api = {
     return request<DocumentDetail>(`/documents/${encodeURIComponent(id)}`, undefined, signal);
   },
 
+  getPageText(id: string, page: number, signal?: AbortSignal): Promise<PageText> {
+    return request<PageText>(
+      `/documents/${encodeURIComponent(id)}/pages/${page}/text`,
+      undefined,
+      signal,
+    );
+  },
+
   startOcr(id: string, force: boolean): Promise<DocumentDetail> {
     return request<DocumentDetail>(`/documents/${encodeURIComponent(id)}/ocr`, {
       method: "POST",
@@ -152,6 +162,14 @@ export const api = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ rotation }),
+    });
+  },
+
+  rotatePages(id: string, pages: number[], mode: PageRotationMode): Promise<DocumentDetail> {
+    return request<DocumentDetail>(`/documents/${encodeURIComponent(id)}/pages/rotate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pages, mode }),
     });
   },
 

@@ -17,9 +17,12 @@ It has a React frontend, a FastAPI backend, and a reproducible
 3. **Apply an invisible, searchable text layer** and download the processed PDF.
 4. **Split** the PDF into subdocuments with a visual page workspace. Pages can be
    assigned, moved, excluded, or split at page boundaries. Coverage gaps,
-   duplicates, and conflicts are highlighted. The page preview can also rotate
-   an individual page in 90° steps. Rotating a page re-runs OCR for that page
-   only and updates its searchable layer, the OCR PDF, and every export.
+   duplicates, and conflicts are highlighted. Rotate one page from the preview
+   or rotate every selected page from the floating selection bar in 90° steps.
+   The preview also shows the recognized OCR text beside the scan, with an
+   optional overlay of the detected line boxes. Rotating pages re-runs OCR for
+   only those pages and updates their searchable layer, the OCR PDF, and every
+   export.
 5. **Import or export YAML** describing the split. Imported splits remain fully
    editable.
 6. **Review** coverage and download a ZIP containing the subdocument PDFs plus a
@@ -259,9 +262,11 @@ All settings can be overridden with environment variables prefixed
   It does not deskew slightly crooked scans. Missed pages can be corrected
   manually from the splitter preview.
 - Manual page rotations are stored per document and applied relative to the
-  base orientation. Rotating a page triggers a single-page OCR refresh; a full
-  OCR re-run also applies manual rotations before recognition, so they do not
-  double-rotate.
+  base orientation. Rotating pages, individually or as a selection, triggers an
+  OCR refresh for each affected page; a full OCR re-run also applies manual
+  rotations before recognition, so they do not double-rotate.
+- The preview text panel reads the per-line OCR cache, so checking recognition
+  does not run OCR again. Line confidence is shown for each recognized line.
 - Page OCR repairs survive a backend restart; pending pages are requeued when
   the worker starts.
 - OCR is optimized for scanned pages; the source PDF is always kept intact.

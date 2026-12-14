@@ -1,14 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
+  Boxes,
   ChevronLeft,
   ChevronRight,
   FileWarning,
   LoaderCircle,
   RotateCcw,
   RotateCw,
+  ScanText,
   Undo2,
 } from "lucide-react";
-import { previewUrl } from "@/api/client";
+import { getErrorMessage, previewUrl } from "@/api/client";
+import { usePageText } from "@/api/hooks";
+import type { PageText } from "@/api/types";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { clamp, cn } from "@/lib/utils";
@@ -19,6 +23,7 @@ interface PagePreviewDialogProps {
   page: number | null;
   pageCount: number;
   imageVersion: string;
+  documentVersion: string;
   rotation: number;
   rotating?: boolean;
   ocrPending?: boolean;
@@ -35,6 +40,7 @@ export function PagePreviewDialog({
   page,
   pageCount,
   imageVersion,
+  documentVersion,
   rotation,
   rotating = false,
   ocrPending = false,
@@ -45,6 +51,21 @@ export function PagePreviewDialog({
   onClose,
 }: PagePreviewDialogProps) {
   const open = page != null;
+  const [showBoxes, setShowBoxes] = useState(false);
+  const [hover, setHover] = useState<{ page: number | null; line: number | null }>({
+    page: null,
+    line: null,
+  });
+  const hoveredLine = hover.page === page ? hover.line : null;
+  const textEnabled = open && !ocrPending && !ocrError;
+  const textQuery = usePageText(documentId, page ?? 1, documentVersion, textEnabled);
+  const pageText = textEnabled ? (textQuery.data ?? null) : null;
+  const hasBoxes = Boolean(
+    pageText &&
+    pageText.image_width > 0 &&
+    pageText.image_height > 0 &&
+    pageText.lines.some((line) => line.box.length === 4),
+  );
 
   useEffect(() => {
     if (page == null) return;
@@ -69,8 +90,8 @@ export function PagePreviewDialog({
       }}
       title={`Page ${page ?? ""}`}
       description={`${filename} · use ← and → to move between pages`}
-      className="max-w-5xl"
-      contentClassName="overflow-hidden bg-[#e9e4d8]"
+      className="max-w-6xl"
+      contentClassName="overflow-y-auto bg-[#e9e4d8] p-0"
       footer={
         <>
           <span className="mr-auto text-[10.5px] tabular-nums text-ink-faint">
@@ -100,21 +121,42 @@ export function PagePreviewDialog({
         </>
       }
     >
-      <div className="flex min-h-[320px] items-center justify-center p-4 sm:p-6">
-        {page ? (
-          <PreviewImage
-            key={`${documentId}-${page}`}
-            documentId={documentId}
-            page={page}
-            imageVersion={imageVersion}
-            rotation={rotation}
-            rotating={rotating}
-            ocrPending={ocrPending}
-            ocrError={ocrError}
-            onRotate={onRotate}
-            onRetryOcr={onRetryOcr}
-          />
-        ) : null}
+      <div className="grid md:grid-cols-[minmax(0,1fr)_340px] lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px]">
+        <div className="flex min-h-[320px] items-center justify-center p-4 sm:p-6">
+          {page ? (
+            <PreviewImage
+              key={`${documentId}-${page}`}
+              documentId={documentId}
+              page={page}
+              imageVersion={imageVersion}
+              rotation={rotation}
+              rotating={rotating}
+              ocrPending={ocrPending}
+              ocrError={ocrError}
+              pageText={pageText}
+              showBoxes={showBoxes}
+              hoveredLine={hoveredLine}
+              onRotate={onRotate}
+              onRetryOcr={onRetryOcr}
+            />
+          ) : null}
+        </div>
+
+        <OcrTextPanel
+          page={page}
+          pending={ocrPending}
+          error={ocrError}
+          data={pageText}
+          loading={textEnabled && textQuery.isPending}
+          queryError={textEnabled && textQuery.isError ? getErrorMessage(textQuery.error) : null}
+          hasBoxes={hasBoxes}
+          showBoxes={showBoxes}
+          hoveredLine={hoveredLine}
+          onShowBoxesChange={setShowBoxes}
+          onHoverLine={(line) => setHover({ page, line })}
+          onRetryQuery={() => void textQuery.refetch()}
+          onRetryOcr={onRetryOcr}
+        />
       </div>
     </Modal>
   );
@@ -128,6 +170,9 @@ function PreviewImage({
   rotating,
   ocrPending,
   ocrError,
+  pageText,
+  showBoxes,
+  hoveredLine,
   onRotate,
   onRetryOcr,
 }: {
@@ -138,6 +183,9 @@ function PreviewImage({
   rotating: boolean;
   ocrPending: boolean;
   ocrError: string | null;
+  pageText: PageText | null;
+  showBoxes: boolean;
+  hoveredLine: number | null;
   onRotate: (rotation: number) => void;
   onRetryOcr?: () => void;
 }) {
@@ -217,17 +265,272 @@ function PreviewImage({
           <p className="text-[10.5px] text-ink-faint">The source PDF may be unavailable.</p>
         </div>
       ) : (
-        <img
-          src={previewUrl(documentId, page, imageVersion)}
-          alt={`Page ${page} of the scanned document`}
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
-          className={cn(
-            "max-h-[70vh] w-auto max-w-full rounded-[2px] border border-[#cfc7b6] bg-white object-contain shadow-[0_2px_4px_rgb(60_50_30/0.12),0_18px_36px_-18px_rgb(60_50_30/0.45)] transition-opacity duration-200",
-            loaded ? "opacity-100" : "opacity-0",
-          )}
-        />
+        <div className="relative max-w-full">
+          <img
+            src={previewUrl(documentId, page, imageVersion)}
+            alt={`Page ${page} of the scanned document`}
+            onLoad={() => setLoaded(true)}
+            onError={() => setFailed(true)}
+            className={cn(
+              "block max-h-[52vh] w-auto max-w-full rounded-[2px] border border-[#cfc7b6] bg-white object-contain shadow-[0_2px_4px_rgb(60_50_30/0.12),0_18px_36px_-18px_rgb(60_50_30/0.45)] transition-opacity duration-200 md:max-h-[calc(90vh-13rem)]",
+              loaded ? "opacity-100" : "opacity-0",
+            )}
+          />
+          {pageText && loaded ? (
+            <OcrBoxes pageText={pageText} showBoxes={showBoxes} hoveredLine={hoveredLine} />
+          ) : null}
+        </div>
       )}
+    </div>
+  );
+}
+
+function OcrBoxes({
+  pageText,
+  showBoxes,
+  hoveredLine,
+}: {
+  pageText: PageText;
+  showBoxes: boolean;
+  hoveredLine: number | null;
+}) {
+  return (
+    <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+      {pageText.lines.map((line, index) => {
+        const style = boxStyle(line.box, pageText.image_width, pageText.image_height);
+        if (!style) return null;
+        const active = hoveredLine === index;
+        if (!showBoxes && !active) return null;
+        return (
+          <span
+            key={index}
+            style={style}
+            className={cn(
+              "absolute rounded-[1px] border transition-colors duration-100",
+              active ? "border-[#0f766e] bg-[#0f766e]/25" : "border-[#0f766e]/60 bg-[#0f766e]/10",
+            )}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function boxStyle(box: number[], width: number, height: number) {
+  if (box.length !== 4 || width <= 0 || height <= 0) return null;
+  const [x0, y0, x1, y1] = box;
+  if (![x0, y0, x1, y1].every(Number.isFinite)) return null;
+  const left = clamp((Math.min(x0, x1) / width) * 100, 0, 100);
+  const right = clamp((Math.max(x0, x1) / width) * 100, 0, 100);
+  const top = clamp((Math.min(y0, y1) / height) * 100, 0, 100);
+  const bottom = clamp((Math.max(y0, y1) / height) * 100, 0, 100);
+  if (right <= left || bottom <= top) return null;
+  return {
+    left: `${left}%`,
+    top: `${top}%`,
+    width: `${right - left}%`,
+    height: `${bottom - top}%`,
+  };
+}
+
+function OcrTextPanel({
+  page,
+  pending,
+  error,
+  data,
+  loading,
+  queryError,
+  hasBoxes,
+  showBoxes,
+  hoveredLine,
+  onShowBoxesChange,
+  onHoverLine,
+  onRetryQuery,
+  onRetryOcr,
+}: {
+  page: number | null;
+  pending: boolean;
+  error: string | null;
+  data: PageText | null;
+  loading: boolean;
+  queryError: string | null;
+  hasBoxes: boolean;
+  showBoxes: boolean;
+  hoveredLine: number | null;
+  onShowBoxesChange: (show: boolean) => void;
+  onHoverLine: (line: number | null) => void;
+  onRetryQuery: () => void;
+  onRetryOcr?: () => void;
+}) {
+  const average =
+    data?.average_score != null
+      ? Math.max(0, Math.min(100, Math.round(data.average_score * 100)))
+      : null;
+  const subtitle = pending
+    ? "Refreshing this page…"
+    : error
+      ? "The last OCR refresh failed"
+      : queryError
+        ? "Text unavailable"
+        : data
+          ? `${data.lines.length.toLocaleString()} ${data.lines.length === 1 ? "line" : "lines"}${
+              average != null ? ` · ${average}% avg confidence` : ""
+            }`
+          : "Read-only recognition preview";
+
+  return (
+    <aside
+      aria-label={page ? `OCR text for page ${page}` : "OCR text preview"}
+      aria-busy={pending || loading}
+      className="flex max-h-[45vh] min-h-0 flex-col border-t border-line-soft bg-surface md:max-h-[calc(90vh-13rem)] md:border-l md:border-t-0"
+    >
+      <div className="flex shrink-0 items-start gap-2 border-b border-line-soft px-3.5 py-3">
+        <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-md border border-[#b7d2df] bg-[#f1f7fa] text-info">
+          <ScanText className="size-3.5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
+              OCR text
+            </p>
+            <span className="rounded bg-paper-deep px-1 py-0.5 text-[8px] font-semibold uppercase tracking-[0.08em] text-ink-faint">
+              Read only
+            </span>
+          </div>
+          <p className="mt-0.5 text-[10.5px] leading-4 text-ink-soft">{subtitle}</p>
+        </div>
+        <button
+          type="button"
+          disabled={!hasBoxes}
+          aria-pressed={showBoxes}
+          onClick={() => onShowBoxesChange(!showBoxes)}
+          title={hasBoxes ? "Outline recognized text on the page" : "No text boxes available"}
+          className={cn(
+            "inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+            showBoxes
+              ? "border-[#0f766e] bg-[#0f766e] text-white"
+              : "border-line bg-surface text-ink-soft hover:bg-paper-deep",
+          )}
+        >
+          <Boxes className="size-3.5" />
+          Boxes
+        </button>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+        {pending ? (
+          <PanelState
+            icon={<LoaderCircle className="size-4 animate-spin" />}
+            title="Updating OCR for this page…"
+            copy="The text preview will refresh when recognition finishes."
+          />
+        ) : error ? (
+          <PanelState
+            icon={<FileWarning className="size-4" />}
+            tone="danger"
+            title="OCR update failed"
+            copy={error}
+            action={
+              onRetryOcr ? (
+                <Button variant="secondary" size="sm" onClick={onRetryOcr}>
+                  Retry OCR
+                </Button>
+              ) : null
+            }
+          />
+        ) : loading ? (
+          <PanelState
+            icon={<LoaderCircle className="size-4 animate-spin" />}
+            title="Loading OCR text…"
+            copy="Reading the recognized lines for this page."
+          />
+        ) : queryError ? (
+          <PanelState
+            icon={<FileWarning className="size-4" />}
+            tone="danger"
+            title="OCR text is unavailable"
+            copy={queryError}
+            action={
+              <Button variant="secondary" size="sm" onClick={onRetryQuery}>
+                Try again
+              </Button>
+            }
+          />
+        ) : !data ? (
+          <PanelState
+            icon={<ScanText className="size-4" />}
+            title="No OCR text loaded"
+            copy="Open another page or try again."
+          />
+        ) : data.lines.length === 0 ? (
+          <PanelState
+            icon={<ScanText className="size-4" />}
+            title="No text recognized"
+            copy="OCR did not find any text on this page. Check the scan or rotate it."
+          />
+        ) : (
+          <ol className="space-y-0.5" onMouseLeave={() => onHoverLine(null)}>
+            {data.lines.map((line, index) => {
+              const confidence = Math.max(0, Math.min(100, Math.round(line.score * 100)));
+              return (
+                <li
+                  key={`${index}-${line.text.slice(0, 16)}`}
+                  onMouseEnter={() => onHoverLine(index)}
+                  className={cn(
+                    "flex items-start gap-2 rounded px-2 py-1.5 transition-colors",
+                    hoveredLine === index ? "bg-paper-deep" : "hover:bg-paper-deep/60",
+                  )}
+                >
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[11.5px] leading-[1.55] text-ink">
+                    {line.text}
+                  </span>
+                  <span
+                    title={`Confidence ${confidence}%`}
+                    className={cn(
+                      "mt-0.5 shrink-0 text-[9px] font-medium tabular-nums",
+                      confidence < 80 ? "text-warn" : "text-ink-faint",
+                    )}
+                  >
+                    {confidence}%
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function PanelState({
+  icon,
+  title,
+  copy,
+  tone,
+  action,
+}: {
+  icon: ReactNode;
+  title: string;
+  copy: string;
+  tone?: "danger";
+  action?: ReactNode;
+}) {
+  return (
+    <div className="flex h-full flex-col items-center justify-center px-5 py-10 text-center">
+      <span
+        className={cn(
+          "grid size-9 place-items-center rounded-full border",
+          tone === "danger"
+            ? "border-[#efb8b2] bg-[#fdf4f2] text-danger"
+            : "border-line bg-paper-deep text-ink-faint",
+        )}
+      >
+        {icon}
+      </span>
+      <p className="mt-3 text-[12px] font-semibold text-ink">{title}</p>
+      <p className="mt-1 max-w-[30ch] break-words text-[10.5px] leading-4 text-ink-soft">{copy}</p>
+      {action ? <div className="mt-3">{action}</div> : null}
     </div>
   );
 }

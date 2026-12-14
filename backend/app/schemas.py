@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -76,6 +78,21 @@ class PageOcrInfo(BaseModel):
     errors: dict[str, str] = Field(default_factory=dict)
 
 
+class PageTextLine(BaseModel):
+    text: str
+    score: float = 0.0
+    box: list[float] = Field(default_factory=list)
+
+
+class PageText(BaseModel):
+    page: int
+    engine: str = ""
+    image_width: int = 0
+    image_height: int = 0
+    lines: list[PageTextLine] = Field(default_factory=list)
+    average_score: float | None = None
+
+
 class DocumentDetail(DocumentSummary):
     split: SplitState
     validation: ValidationInfo
@@ -100,6 +117,11 @@ class OcrStartRequest(BaseModel):
 
 class PageRotationUpdate(BaseModel):
     rotation: int = 0
+
+
+class PageRotationBatch(BaseModel):
+    pages: list[int] = Field(min_length=1)
+    mode: Literal["left", "right", "reset"]
 
 
 class MessageResponse(BaseModel):
