@@ -1,6 +1,7 @@
 import type {
   DocumentDetail,
   DocumentSummary,
+  HealthInfo,
   SplitImportResponse,
   SplitUpdatePayload,
 } from "@/api/types";
@@ -114,6 +115,10 @@ async function requestText(path: string, signal?: AbortSignal): Promise<string> 
 }
 
 export const api = {
+  health(signal?: AbortSignal): Promise<HealthInfo> {
+    return request<HealthInfo>("/health", undefined, signal);
+  },
+
   listDocuments(signal?: AbortSignal): Promise<DocumentSummary[]> {
     return request<DocumentSummary[]>("/documents", undefined, signal);
   },

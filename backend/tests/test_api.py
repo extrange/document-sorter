@@ -36,6 +36,7 @@ def test_upload_ocr_split_and_export(settings, sample_pdf: Path) -> None:
         assert document["split"]["documents"] == []
         assert document["validation"]["unassigned_pages"] == [1, 2, 3]
         assert not document["validation"]["can_export"]
+        assert document["ocr"]["device"] == "cpu"
 
         response = client.post(f"/api/documents/{document_id}/ocr", json={"force": False})
         assert response.status_code == 202, response.text

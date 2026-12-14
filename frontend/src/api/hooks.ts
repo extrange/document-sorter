@@ -3,11 +3,21 @@ import { api } from "@/api/client";
 import type { DocumentDetail } from "@/api/types";
 
 export const queryKeys = {
+  health: ["health"] as const,
   documents: ["documents"] as const,
   list: ["documents", "list"] as const,
   detail: (id: string) => ["documents", "detail", id] as const,
   splitYaml: (id: string) => ["documents", "yaml", id] as const,
 };
+
+export function useHealth() {
+  return useQuery({
+    queryKey: queryKeys.health,
+    queryFn: ({ signal }) => api.health(signal),
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+}
 
 export function useDocuments() {
   return useQuery({

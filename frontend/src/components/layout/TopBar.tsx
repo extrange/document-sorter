@@ -1,12 +1,19 @@
 import type { MouseEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { FileStack, ShieldCheck } from "lucide-react";
+import { Cpu, FileStack, ShieldCheck, Zap } from "lucide-react";
 import { toast } from "sonner";
+import { useHealth } from "@/api/hooks";
 import { useDocumentWorkspace } from "@/components/layout/DocumentContext";
+import { Badge } from "@/components/ui/Badge";
+import { deviceKind, deviceLabel } from "@/lib/device";
 
 export function TopBar() {
   const navigate = useNavigate();
   const workspace = useDocumentWorkspace();
+  const health = useHealth();
+  const kind = health.data ? deviceKind(health.data.device) : null;
+  const label = health.data ? deviceLabel(health.data.device) : null;
+  const DeviceIcon = kind === "gpu" ? Zap : Cpu;
 
   const openLibrary = async (event: MouseEvent<HTMLAnchorElement>) => {
     if (!workspace || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -48,6 +55,16 @@ export function TopBar() {
             <ShieldCheck className="size-3.5 text-accent" />
             Files stay on this machine
           </span>
+          {health.data ? (
+            <Badge
+              tone={kind === "gpu" ? "accent" : "outline"}
+              className="hidden sm:inline-flex"
+              title={`OCR device: ${health.data.device}`}
+            >
+              <DeviceIcon className="size-3" />
+              {label} OCR
+            </Badge>
+          ) : null}
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[#c9ddd6] bg-[#eaf3ee] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#0b5c56]">
             <span className="size-1.5 rounded-full bg-accent shadow-[0_0_0_2px_rgb(15_118_110/0.12)]" />
             Private workspace

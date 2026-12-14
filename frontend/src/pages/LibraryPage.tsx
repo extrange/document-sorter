@@ -135,7 +135,7 @@ export function LibraryPage() {
 
         <footer className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-5 text-[10.5px] text-ink-faint">
           <span>Document Sorter · local workflow</span>
-          <span>OCR runs on CPU and can take a while for large scans.</span>
+          <span>OCR runs locally with PP-OCRv6.</span>
         </footer>
       </main>
     </div>

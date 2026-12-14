@@ -1,5 +1,11 @@
 export type OcrStatus = "not_started" | "queued" | "running" | "done" | "failed" | "cancelled";
 
+export interface HealthInfo {
+  status: string;
+  engine: string;
+  device: string;
+}
+
 export interface OcrInfo {
   status: OcrStatus;
   pages_done: number;
@@ -8,6 +14,7 @@ export interface OcrInfo {
   message: string | null;
   error: string | null;
   engine: string;
+  device: string;
   started_at: string | null;
   finished_at: string | null;
   cancel_requested: boolean;

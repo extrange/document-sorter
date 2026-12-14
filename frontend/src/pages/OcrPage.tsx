@@ -19,6 +19,7 @@ import {
   ScanText,
   Timer,
   X,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { getErrorMessage, ocrPdfUrl } from "@/api/client";
@@ -32,6 +33,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ErrorState } from "@/components/ui/StatePanels";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useNow } from "@/hooks/useNow";
+import { deviceKind, deviceLabel, estimateOcrTime } from "@/lib/device";
 import {
   cn,
   formatBytes,
@@ -103,6 +105,10 @@ export function OcrPage() {
   const eta = ocr.status === "running" && rate > 0 ? rate * remaining : null;
   const canDownload = ocr.can_download && document.ocr_pdf_available;
   const busy = startOcr.isPending || cancelOcr.isPending;
+  const device = deviceKind(ocr.device);
+  const deviceName = deviceLabel(ocr.device);
+  const estimate = estimateOcrTime(ocr.page_count, ocr.device);
+  const DeviceIcon = device === "gpu" ? Zap : Cpu;
 
   const start = (force: boolean) => {
     startOcr.mutate(
@@ -214,9 +220,18 @@ export function OcrPage() {
                     : ocr.message || statusLabel(ocr.status)}
               </p>
             </div>
-            <Badge tone="outline" className="hidden sm:inline-flex">
-              {ocr.engine}
-            </Badge>
+            <div className="flex items-center gap-2">
+              <Badge
+                tone={device === "gpu" ? "accent" : "outline"}
+                className="hidden sm:inline-flex"
+              >
+                <DeviceIcon className="size-3" />
+                {deviceName}
+              </Badge>
+              <Badge tone="outline" className="hidden sm:inline-flex">
+                {ocr.engine}
+              </Badge>
+            </div>
           </div>
 
           <div className="p-5 sm:p-6">
@@ -228,16 +243,30 @@ export function OcrPage() {
                   </h3>
                   <p className="mt-2 text-[13px] leading-6 text-ink-soft">
                     OCR is the long part. The first run downloads PP-OCRv6 model weights, then the
-                    worker renders and recognizes every page on CPU. Large bundles can take hours,
-                    so it is safe to start now and come back later.
+                    worker renders and recognizes every page on{" "}
+                    {device === "gpu"
+                      ? "the GPU"
+                      : device === "auto"
+                        ? "available hardware"
+                        : "the CPU"}
+                    . Large bundles can still take a while, so it is safe to start now and come back
+                    later.
                   </p>
+                  {estimate ? (
+                    <p className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-line-soft bg-surface-muted px-2.5 py-1 text-[11px] text-ink-soft">
+                      <Timer className="size-3.5 text-accent" />
+                      Estimated OCR time:{" "}
+                      <strong className="font-semibold text-ink">{estimate}</strong> on {deviceName}
+                      <span className="text-ink-faint">(after models load)</span>
+                    </p>
+                  ) : null}
                 </div>
 
                 <div className="mt-5 grid gap-2.5 sm:grid-cols-3">
                   {[
                     {
-                      icon: <Cpu className="size-4" />,
-                      title: "Local CPU",
+                      icon: <DeviceIcon className="size-4" />,
+                      title: `Local ${deviceName}`,
                       copy: "No cloud service or upload.",
                     },
                     {
@@ -270,9 +299,9 @@ export function OcrPage() {
                     {startOcr.isPending ? "Starting…" : "Start OCR"}
                   </Button>
                   <p className="text-[11px] text-ink-faint">
-                    {document.page_count > 60
-                      ? `Usually the slowest step for a ${document.page_count.toLocaleString()}-page scan.`
-                      : "Even a short scan can take a few minutes on CPU."}
+                    {estimate
+                      ? `Estimated OCR time: ${estimate} on ${deviceName} for this ${document.page_count.toLocaleString()}-page scan.`
+                      : "Runtime depends on the hardware selected by auto mode."}
                   </p>
                 </div>
               </div>
@@ -520,6 +549,12 @@ export function OcrPage() {
                   <Gauge className="size-3.5 text-ink-faint" /> Engine
                 </dt>
                 <dd className="text-right font-medium text-ink">{ocr.engine}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <dt className="flex items-center gap-1.5 text-ink-soft">
+                  <DeviceIcon className="size-3.5 text-ink-faint" /> Device
+                </dt>
+                <dd className="font-medium text-ink">{deviceName}</dd>
               </div>
             </dl>
           </div>

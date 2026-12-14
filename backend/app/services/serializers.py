@@ -33,6 +33,7 @@ def ocr_info(row, settings: Settings) -> OcrInfo:
         message=row["ocr_message"],
         error=row["ocr_error"],
         engine=engine_label(settings),
+        device=settings.ocr_device,
         started_at=row["ocr_started_at"],
         finished_at=row["ocr_finished_at"],
         cancel_requested=bool(row["ocr_cancel_requested"]),
