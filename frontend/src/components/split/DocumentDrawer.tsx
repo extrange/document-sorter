@@ -10,6 +10,7 @@ interface DocumentDrawerProps {
   documentId: string;
   documents: Segment[];
   analysis: SplitAnalysis;
+  imageVersion?: string;
   selectedDocumentId?: string;
   onSelectDocument: (documentId: string) => void;
   onAdd: () => void;
@@ -30,6 +31,7 @@ export function DocumentDrawer({
   documentId,
   documents,
   analysis,
+  imageVersion,
   selectedDocumentId,
   onSelectDocument,
   onAdd,
@@ -67,6 +69,7 @@ export function DocumentDrawer({
               documentId={documentId}
               documents={documents}
               analysis={analysis}
+              imageVersion={imageVersion}
               selectedDocumentId={selectedDocumentId}
               showHeader={false}
               onSelectDocument={(nextId) => {

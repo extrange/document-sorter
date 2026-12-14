@@ -5,9 +5,11 @@ import time
 import zipfile
 from pathlib import Path
 
+import pymupdf as fitz
 from app.main import create_app
 from app.services.pdf import extract_text_by_page
 from fastapi.testclient import TestClient
+from PIL import Image
 
 
 def _wait_for_ocr(client: TestClient, document_id: str, timeout: float = 20.0) -> dict:
@@ -110,6 +112,60 @@ def test_auto_rotate_setting_is_persisted(settings, sample_pdf: Path) -> None:
         document = _wait_for_ocr(client, document_id)
         assert document["ocr"]["status"] == "done", document
         assert document["ocr"]["auto_rotate"] is False
+
+
+def test_manual_page_rotation(settings, sample_pdf: Path) -> None:
+    app = create_app(settings)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/documents",
+            files={"file": ("sample.pdf", sample_pdf.read_bytes(), "application/pdf")},
+        )
+        document_id = response.json()["id"]
+        client.post(f"/api/documents/{document_id}/ocr", json={"force": False})
+        assert _wait_for_ocr(client, document_id)["ocr"]["status"] == "done"
+
+        response = client.put(
+            f"/api/documents/{document_id}/pages/2/rotation",
+            json={"rotation": 90},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["page_rotations"] == {"2": 90}
+
+        preview = client.get(f"/api/documents/{document_id}/pages/2/preview")
+        assert preview.status_code == 200
+        image = Image.open(io.BytesIO(preview.content))
+        assert image.width > image.height
+
+        response = client.get(f"/api/documents/{document_id}/files/ocr.pdf")
+        rotated_path = Path(settings.data_dir) / "rotated-ocr.pdf"
+        rotated_path.write_bytes(response.content)
+        rotated = fitz.open(rotated_path)
+        try:
+            assert [page.rotation for page in rotated] == [0, 90, 0]
+        finally:
+            rotated.close()
+
+        response = client.put(
+            f"/api/documents/{document_id}/pages/2/rotation",
+            json={"rotation": 45},
+        )
+        assert response.status_code == 422
+
+        response = client.put(
+            f"/api/documents/{document_id}/pages/2/rotation",
+            json={"rotation": 0},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["page_rotations"] == {}
+
+        response = client.get(f"/api/documents/{document_id}/files/ocr.pdf")
+        rotated_path.write_bytes(response.content)
+        rotated = fitz.open(rotated_path)
+        try:
+            assert [page.rotation for page in rotated] == [0, 0, 0]
+        finally:
+            rotated.close()
 
 
 def test_exclusions_and_duplicate_validation(settings, sample_pdf: Path) -> None:

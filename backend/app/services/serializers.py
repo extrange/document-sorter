@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..config import Settings
+from ..db import parse_page_rotations
 from ..schemas import (
     DocumentDetail,
     DocumentSummary,
@@ -71,10 +72,12 @@ def document_detail(
     base = document_summary(row, settings)
     ocr_pdf = settings.documents_dir / row["id"] / "ocr.pdf"
     source = settings.documents_dir / row["id"] / "source.pdf"
+    rotations = parse_page_rotations(row["page_rotations_json"])
     return DocumentDetail(
         **base.model_dump(),
         split=split,
         validation=validation_for_split(split, page_count),
+        page_rotations={str(page): rotation for page, rotation in rotations.items()},
         source_available=source.exists(),
         ocr_pdf_available=ocr_pdf.exists(),
     )

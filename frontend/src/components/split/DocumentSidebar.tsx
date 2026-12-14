@@ -13,6 +13,7 @@ interface DocumentSidebarProps {
   documentId: string;
   documents: Segment[];
   analysis: SplitAnalysis;
+  imageVersion?: string;
   selectedDocumentId?: string;
   showHeader?: boolean;
   onSelectDocument: (documentId: string) => void;
@@ -28,6 +29,7 @@ export function DocumentSidebar({
   documentId,
   documents,
   analysis,
+  imageVersion,
   selectedDocumentId,
   showHeader = true,
   onSelectDocument,
@@ -135,6 +137,7 @@ export function DocumentSidebar({
                       key={page}
                       documentId={documentId}
                       page={page}
+                      version={imageVersion}
                       alt={`${document.title || "Document"} page ${page}`}
                       className="page-paper h-[42px] w-[33px] shrink-0 rounded-[2px] border border-[#e1dbcf]"
                     />

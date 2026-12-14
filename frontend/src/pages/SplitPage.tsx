@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, LoaderCircle, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/api/client";
-import { queryKeys, useDocument } from "@/api/hooks";
+import { queryKeys, useDocument, useSetPageRotation } from "@/api/hooks";
 import type { Segment } from "@/api/types";
 import { DocumentDrawer } from "@/components/split/DocumentDrawer";
 import { DocumentSidebar } from "@/components/split/DocumentSidebar";
@@ -58,6 +58,7 @@ export function SplitPage() {
   const workspace = useDocumentWorkspace();
   const draft = useSplitDraft(query.data);
   const { split, update, flush, replaceFromServer, retry, saveStatus, saveError } = draft;
+  const setPageRotation = useSetPageRotation();
 
   const [view, setView] = useState<SplitView>("source");
   const [filter, setFilter] = useState<SplitFilter>({ kind: "all" });
@@ -74,6 +75,16 @@ export function SplitPage() {
   const doc = query.data;
   const pageCount = doc?.page_count ?? 0;
   const documents = split?.documents ?? [];
+  const pageRotations = doc?.page_rotations;
+  const imageVersion = useMemo(() => {
+    if (!pageRotations) return "0";
+    const entries = Object.entries(pageRotations).sort(
+      ([left], [right]) => Number(left) - Number(right),
+    );
+    return entries.length
+      ? entries.map(([page, rotation]) => `${page}:${rotation}`).join(",")
+      : "0";
+  }, [pageRotations]);
   const analysis = useMemo(
     () => (split ? analyzeSplit(split, pageCount) : null),
     [split, pageCount],
@@ -281,6 +292,24 @@ export function SplitPage() {
     retry();
   };
 
+  const rotatePreviewPage = (rotation: number) => {
+    if (!previewPage) return;
+    const page = previewPage;
+    setPageRotation.mutate(
+      { id, page, rotation },
+      {
+        onSuccess: () => {
+          toast.success(rotation ? `Page ${page} rotated` : `Page ${page} reset`, {
+            description: "The preview, OCR PDF, and exports were updated.",
+          });
+        },
+        onError: (error) => {
+          toast.error("Could not rotate the page", { description: getErrorMessage(error) });
+        },
+      },
+    );
+  };
+
   if (query.isError) {
     return (
       <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6">
@@ -411,6 +440,7 @@ export function SplitPage() {
               documentId={doc.id}
               documents={documents}
               analysis={analysis}
+              imageVersion={imageVersion}
               selectedDocumentId={selectedDocumentId}
               onSelectDocument={selectDocument}
               onAdd={addDocument}
@@ -466,6 +496,7 @@ export function SplitPage() {
               documents={documents}
               analysis={analysis}
               pageCount={pageCount}
+              imageVersion={imageVersion}
               view={view}
               filter={effectiveFilter}
               selectedPages={selectedPages}
@@ -504,6 +535,7 @@ export function SplitPage() {
         documentId={doc.id}
         documents={documents}
         analysis={analysis}
+        imageVersion={imageVersion}
         selectedDocumentId={selectedDocumentId}
         onSelectDocument={selectDocument}
         onAdd={addDocument}
@@ -532,7 +564,11 @@ export function SplitPage() {
         filename={doc.filename}
         page={previewPage}
         pageCount={pageCount}
+        imageVersion={imageVersion}
+        rotation={previewPage ? (pageRotations?.[String(previewPage)] ?? 0) : 0}
+        rotating={setPageRotation.isPending}
         onPageChange={setPreviewPage}
+        onRotate={rotatePreviewPage}
         onClose={() => setPreviewPage(null)}
       />
 

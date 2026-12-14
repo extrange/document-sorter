@@ -9,7 +9,7 @@ import numpy as np
 import pymupdf as fitz
 
 from ..config import Settings
-from ..db import Database, utc_now
+from ..db import Database, parse_page_rotations, utc_now
 from ..schemas import SplitState
 from .ocr_engine import (
     OcrEngine,
@@ -250,6 +250,7 @@ def run_ocr_job(
         return
     page_count: int = row["page_count"]
     auto_rotate = bool(row["ocr_auto_rotate"])
+    manual_rotations = parse_page_rotations(row["page_rotations_json"])
     reoriented = 0
     folder = document_dir(settings, document_id)
     source = folder / "source.pdf"
@@ -397,6 +398,7 @@ def run_ocr_job(
             output,
             pages_data,
             title=row["original_filename"],
+            page_rotations=manual_rotations,
         )
         extracted = extract_text_by_page(output)
         if any(page_data.get("lines") for page_data in pages_data) and not any(

@@ -3,15 +3,25 @@ import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { FileText, LoaderCircle, Upload, UploadCloud, X } from "lucide-react";
 import { toast } from "sonner";
-import { uploadDocument } from "@/api/client";
+import { api, getErrorMessage, uploadDocument } from "@/api/client";
 import { queryKeys } from "@/api/hooks";
+import { AutoRotateToggle } from "@/components/library/AutoRotateToggle";
 import { Button } from "@/components/ui/Button";
 import { cn, formatBytes } from "@/lib/utils";
 
 const MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
+const AUTO_ROTATE_KEY = "document-sorter.auto-reorient";
 
 function isPdf(file: File): boolean {
   return file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+}
+
+function savedAutoRotate(): boolean {
+  try {
+    return window.localStorage.getItem(AUTO_ROTATE_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 export function UploadDropzone() {
@@ -26,9 +36,19 @@ export function UploadDropzone() {
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [autoRotate, setAutoRotate] = useState(savedAutoRotate);
 
-  const chooseFile = (candidate: File | undefined) => {
-    if (!candidate) return;
+  const updateAutoRotate = (checked: boolean) => {
+    setAutoRotate(checked);
+    try {
+      window.localStorage.setItem(AUTO_ROTATE_KEY, checked ? "1" : "0");
+    } catch {
+      // Private browsing or a blocked storage backend: keep the in-memory value.
+    }
+  };
+
+  const beginUpload = async (candidate: File | undefined) => {
+    if (!candidate || uploading) return;
     if (!isPdf(candidate)) {
       toast.error("Please choose a PDF file.");
       return;
@@ -41,9 +61,50 @@ export function UploadDropzone() {
       toast.error("This file appears to be empty.");
       return;
     }
-    setError(null);
-    setProgress(0);
+
     setFile(candidate);
+    setUploading(true);
+    setProgress(0);
+    setError(null);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      const document = await uploadDocument(candidate, setProgress, controller.signal);
+      queryClient.setQueryData(queryKeys.detail(document.id), document);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.list });
+
+      let ocrStarted = true;
+      try {
+        const started = await api.startOcr(document.id, false, autoRotate);
+        queryClient.setQueryData(queryKeys.detail(document.id), started);
+      } catch (startError) {
+        ocrStarted = false;
+        toast.warning("PDF uploaded, but OCR did not start", {
+          description: getErrorMessage(startError),
+        });
+      }
+
+      toast.success("PDF uploaded", {
+        description: `${document.filename} · ${document.page_count.toLocaleString()} pages. ${
+          ocrStarted ? "OCR is starting now." : "The OCR page will retry automatically."
+        }`,
+      });
+      navigate(`/documents/${document.id}/ocr`, { state: { autoRotate } });
+    } catch (uploadError) {
+      if (uploadError instanceof DOMException && uploadError.name === "AbortError") {
+        toast.message("Upload cancelled");
+      } else {
+        const message =
+          uploadError instanceof Error ? uploadError.message : "The upload could not be completed.";
+        setError(message);
+        toast.error("Upload failed", { description: message });
+      }
+      setProgress(0);
+      setFile(null);
+    } finally {
+      setUploading(false);
+      abortRef.current = null;
+    }
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -55,38 +116,7 @@ export function UploadDropzone() {
     if (files.length > 1) {
       toast.error("Upload one PDF at a time.");
     }
-    chooseFile(files[0]);
-  };
-
-  const startUpload = async () => {
-    if (!file || uploading) return;
-    setUploading(true);
-    setProgress(0);
-    setError(null);
-    const controller = new AbortController();
-    abortRef.current = controller;
-    try {
-      const document = await uploadDocument(file, setProgress, controller.signal);
-      queryClient.setQueryData(queryKeys.detail(document.id), document);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.list });
-      toast.success("PDF uploaded", {
-        description: `${document.filename} · ${document.page_count.toLocaleString()} pages`,
-      });
-      navigate(`/documents/${document.id}/ocr`);
-    } catch (uploadError) {
-      if (uploadError instanceof DOMException && uploadError.name === "AbortError") {
-        toast.message("Upload cancelled");
-        setProgress(0);
-      } else {
-        const message =
-          uploadError instanceof Error ? uploadError.message : "The upload could not be completed.";
-        setError(message);
-        toast.error("Upload failed", { description: message });
-      }
-    } finally {
-      setUploading(false);
-      abortRef.current = null;
-    }
+    void beginUpload(files[0]);
   };
 
   const cancelUpload = () => {
@@ -101,7 +131,7 @@ export function UploadDropzone() {
         accept="application/pdf,.pdf"
         className="sr-only"
         onChange={(event) => {
-          chooseFile(event.target.files?.[0]);
+          void beginUpload(event.target.files?.[0]);
           event.target.value = "";
         }}
         tabIndex={-1}
@@ -162,8 +192,8 @@ export function UploadDropzone() {
             {dragging ? "Drop the PDF here" : "Add a scanned PDF"}
           </h2>
           <p className="relative mt-1 max-w-sm text-[13px] leading-5 text-ink-soft">
-            Drag and drop a file, or choose one from your computer. The scan will be OCR’d and split
-            locally.
+            Drag and drop a file, or choose one from your computer. Upload and OCR start
+            immediately.
           </p>
           <span className="relative mt-4 inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-ink shadow-card group-hover:border-[#c9c0ae]">
             <Upload className="size-3.5" />
@@ -187,61 +217,41 @@ export function UploadDropzone() {
                 {file.name}
               </p>
               <p className="mt-0.5 text-[11px] text-ink-soft">
-                {formatBytes(file.size)}
-                {uploading ? ` · uploading ${progress}%` : " · ready to upload"}
+                {formatBytes(file.size)} · uploading {progress}%
               </p>
-              {uploading ? (
-                <div className="mt-2.5 flex items-center gap-2">
-                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#e7e0d1]">
-                    <div
-                      className="h-full rounded-full bg-accent transition-[width] duration-200"
-                      style={{ width: `${Math.max(2, progress)}%` }}
-                    />
-                  </div>
-                  <span className="w-9 text-right text-[10px] font-medium tabular-nums text-ink-soft">
-                    {progress}%
-                  </span>
+              <div className="mt-2.5 flex items-center gap-2">
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#e7e0d1]">
+                  <div
+                    className="h-full rounded-full bg-accent transition-[width] duration-200"
+                    style={{ width: `${Math.max(2, progress)}%` }}
+                  />
                 </div>
-              ) : null}
+                <span className="w-9 text-right text-[10px] font-medium tabular-nums text-ink-soft">
+                  {progress}%
+                </span>
+              </div>
             </div>
             <div className="flex items-center gap-2">
-              {uploading ? (
-                <>
-                  <Button variant="ghost" onClick={cancelUpload}>
-                    <X className="size-3.5" />
-                    Cancel
-                  </Button>
-                  <Button variant="primary" disabled>
-                    <LoaderCircle className="size-4 animate-spin" />
-                    Uploading
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button
-                    variant="ghost"
-                    onClick={() => {
-                      setFile(null);
-                      setProgress(0);
-                      setError(null);
-                    }}
-                  >
-                    Remove
-                  </Button>
-                  <Button variant="primary" onClick={() => void startUpload()}>
-                    <Upload className="size-4" />
-                    Upload & continue
-                  </Button>
-                </>
-              )}
+              <Button variant="ghost" onClick={cancelUpload}>
+                <X className="size-3.5" />
+                Cancel
+              </Button>
+              <Button variant="primary" disabled>
+                <LoaderCircle className="size-4 animate-spin" />
+                Uploading
+              </Button>
             </div>
           </div>
           <div className="border-t border-line-soft bg-[#f6f2e7] px-5 py-2.5 text-[11px] text-ink-soft">
-            After upload, the OCR step opens automatically. Your file is stored only on this
-            machine.
+            OCR starts automatically as soon as the upload finishes. Your file is stored only on
+            this machine.
           </div>
         </div>
       )}
+
+      <div className="mt-3">
+        <AutoRotateToggle checked={autoRotate} onChange={updateAutoRotate} disabled={uploading} />
+      </div>
 
       {error ? (
         <p className="mt-2.5 text-[12px] font-medium text-danger" role="alert">

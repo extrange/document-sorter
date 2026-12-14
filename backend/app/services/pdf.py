@@ -218,8 +218,14 @@ def add_text_layer(
     pages_data: list[dict],
     *,
     title: str,
+    page_rotations: dict[int, int] | None = None,
 ) -> dict[str, int]:
-    """Add invisible OCR text to a stripped PDF using pixel-space line boxes."""
+    """Add invisible OCR text to a stripped PDF using pixel-space line boxes.
+
+    ``page_rotations`` maps 1-based page numbers to an extra clockwise
+    rotation, applied after the text is placed so the invisible layer follows
+    the page content.
+    """
     document = open_pdf(stripped_path)
     if len(pages_data) != document.page_count:
         document.close()
@@ -270,6 +276,10 @@ def add_text_layer(
                 except Exception:
                     skipped += 1
 
+            rotation = int((page_rotations or {}).get(index + 1, 0)) % 360
+            if rotation in {90, 180, 270}:
+                page.set_rotation((page.rotation + rotation) % 360)
+
         metadata = _metadata_for(document)
         metadata.update(
             {
@@ -289,6 +299,34 @@ def add_text_layer(
     return {"inserted": inserted, "skipped": skipped}
 
 
+def apply_page_rotations(
+    target: Path,
+    base: Path,
+    page_rotations: dict[int, int],
+) -> None:
+    """Rewrite *target* page rotations relative to *base* clockwise turns.
+
+    Manual rotations are deltas on top of the base orientation, so applying the
+    same map repeatedly is deterministic instead of cumulative.
+    """
+    base_document = open_pdf(base)
+    document = open_pdf(target)
+    try:
+        if base_document.page_count != document.page_count:
+            raise PdfError("The rotation base and target PDFs have different page counts.")
+        for index, page in enumerate(document):
+            rotation = int(page_rotations.get(index + 1, 0)) % 360
+            if rotation not in {90, 180, 270}:
+                rotation = 0
+            page.set_rotation((base_document[index].rotation + rotation) % 360)
+        temp = target.with_name(f"{target.stem}.tmp{target.suffix}")
+        document.save(temp, garbage=3, deflate=True)
+        temp.replace(target)
+    finally:
+        document.close()
+        base_document.close()
+
+
 def extract_text_by_page(path: Path) -> list[str]:
     document = open_pdf(path)
     try:
@@ -304,12 +342,16 @@ def create_thumbnail(
     *,
     width: int,
     quality: int = 82,
+    rotation: int = 0,
 ) -> None:
     document = open_pdf(source)
     try:
         if page_number < 1 or page_number > document.page_count:
             raise PdfError(f"Page {page_number} is outside the document.")
         page = document.load_page(page_number - 1)
+        rotation = rotation % 360
+        if rotation in {90, 180, 270}:
+            page.set_rotation((page.rotation + rotation) % 360)
         scale = max(0.05, min(4.0, width / page.rect.width))
         pixmap = page.get_pixmap(
             matrix=fitz.Matrix(scale, scale),

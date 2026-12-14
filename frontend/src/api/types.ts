@@ -67,6 +67,7 @@ export interface ValidationInfo {
 export interface DocumentDetail extends DocumentSummary {
   split: SplitState;
   validation: ValidationInfo;
+  page_rotations: Record<string, number>;
   source_available: boolean;
   ocr_pdf_available: boolean;
 }

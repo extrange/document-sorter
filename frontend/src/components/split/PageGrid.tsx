@@ -13,6 +13,7 @@ interface PageGridProps {
   documents: Segment[];
   analysis: SplitAnalysis;
   pageCount: number;
+  imageVersion: string;
   view: SplitView;
   filter: SplitFilter;
   selectedPages: Set<number>;
@@ -31,6 +32,7 @@ export function PageGrid({
   documents,
   analysis,
   pageCount,
+  imageVersion,
   view,
   filter,
   selectedPages,
@@ -124,6 +126,7 @@ export function PageGrid({
             <Thumbnail
               documentId={documentId}
               page={page}
+              version={imageVersion}
               alt={`Page ${page} preview`}
               className="absolute inset-0 h-full w-full"
               imageClassName="object-cover object-top"

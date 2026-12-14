@@ -141,3 +141,4 @@ def test_init_migrates_auto_rotate_column(settings) -> None:
     with database.connection() as connection:
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(documents)")}
     assert "ocr_auto_rotate" in columns
+    assert "page_rotations_json" in columns

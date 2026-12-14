@@ -8,7 +8,8 @@ It has a React frontend, a FastAPI backend, and a reproducible
 
 ## What it does
 
-1. **Upload** a scanned PDF.
+1. **Upload** a scanned PDF. Uploading and OCR start immediately; there is no
+   separate start step.
 2. **Strip** the existing text layer and re-OCR every page with
    **PP-OCRv6 medium** (detection + recognition, CPU by default; GPU optional).
    Optionally **auto-reorient** sideways or upside-down pages before OCR with the
@@ -16,7 +17,9 @@ It has a React frontend, a FastAPI backend, and a reproducible
 3. **Apply an invisible, searchable text layer** and download the processed PDF.
 4. **Split** the PDF into subdocuments with a visual page workspace. Pages can be
    assigned, moved, excluded, or split at page boundaries. Coverage gaps,
-   duplicates, and conflicts are highlighted.
+   duplicates, and conflicts are highlighted. The page preview can also rotate
+   an individual page in 90° steps; the OCR PDF and every export pick up that
+   rotation.
 5. **Import or export YAML** describing the split. Imported splits remain fully
    editable.
 6. **Review** coverage and download a ZIP containing the subdocument PDFs plus a
@@ -252,7 +255,10 @@ All settings can be overridden with environment variables prefixed
   page.
 - Auto-reorient is opt-in per OCR run and conservative: the PP-LCNet classifier
   only corrects 90°/180°/270° turns, and low-confidence pages are left as
-  scanned. It does not deskew slightly crooked scans.
+  scanned. It does not deskew slightly crooked scans. Missed pages can be
+  corrected manually from the splitter preview.
+- Manual page rotations are stored per document and applied relative to the
+  base orientation, so re-running OCR does not double-rotate them.
 - OCR is optimized for scanned pages; the source PDF is always kept intact.
 - The runtime is pinned to PaddlePaddle 3.2.2: 3.3.x has a oneDNN/PIR
   regression that crashes PP-OCRv6 inference on CPU. The optional GPU build uses

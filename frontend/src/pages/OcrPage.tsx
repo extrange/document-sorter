@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowRight,
@@ -26,6 +26,7 @@ import { toast } from "sonner";
 import { getErrorMessage, ocrPdfUrl } from "@/api/client";
 import { useCancelOcr, useDocument, useStartOcr } from "@/api/hooks";
 import type { OcrInfo } from "@/api/types";
+import { AutoRotateToggle } from "@/components/library/AutoRotateToggle";
 import { OcrStatusBadge } from "@/components/library/OcrStatusBadge";
 import { isOcrActive, statusLabel } from "@/components/library/ocrStatus";
 import { Badge } from "@/components/ui/Badge";
@@ -34,7 +35,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ErrorState } from "@/components/ui/StatePanels";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useNow } from "@/hooks/useNow";
-import { deviceKind, deviceLabel, estimateOcrTime } from "@/lib/device";
+import { deviceKind, deviceLabel } from "@/lib/device";
 import {
   cn,
   formatBytes,
@@ -46,44 +47,6 @@ import {
 
 function progressPercent(ocr: OcrInfo): number {
   return Math.max(0, Math.min(100, Math.round(ocr.progress * 100)));
-}
-
-function AutoRotateToggle({
-  checked,
-  onChange,
-  disabled = false,
-}: {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <label
-      className={cn(
-        "flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 transition-colors",
-        checked ? "border-[#a8d8cf] bg-[#f0f8f4]" : "border-line-soft bg-surface-muted",
-        disabled && "cursor-not-allowed opacity-60",
-      )}
-    >
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-        disabled={disabled}
-        className="mt-0.5 size-3.5 shrink-0 accent-[#0f766e]"
-      />
-      <span className="min-w-0">
-        <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-ink">
-          <RotateCw className="size-3.5 text-accent" />
-          Auto-reorient pages
-        </span>
-        <span className="mt-0.5 block text-[10.5px] leading-4 text-ink-soft">
-          Detect sideways or upside-down pages and turn them upright before OCR. Conservative:
-          low-confidence pages are left as scanned.
-        </span>
-      </span>
-    </label>
-  );
 }
 
 function elapsedSeconds(ocr: OcrInfo, now: number): number | null {
@@ -102,16 +65,40 @@ function elapsedSeconds(ocr: OcrInfo, now: number): number | null {
 export function OcrPage() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
+  const uploadAutoRotate = (location.state as { autoRotate?: boolean } | null)?.autoRotate;
   const query = useDocument(id);
   const startOcr = useStartOcr();
   const cancelOcr = useCancelOcr();
   const [confirmRun, setConfirmRun] = useState(false);
-  const [autoRotate, setAutoRotate] = useState<boolean | null>(null);
+  const [rotationOverride, setRotationOverride] = useState<{
+    id: string;
+    value: boolean;
+  } | null>(null);
+  const [autoStartFailure, setAutoStartFailure] = useState<{
+    id: string;
+    message: string;
+  } | null>(null);
+  const autoStartRef = useRef<string | null>(null);
   const document = query.data;
   const ocr = document?.ocr;
   const active = ocr ? isOcrActive(ocr.status) : false;
   const now = useNow(active);
   const [confirmRestart, setConfirmRestart] = useState(false);
+  const autoStartError = autoStartFailure?.id === id ? autoStartFailure.message : null;
+
+  useEffect(() => {
+    if (!document || !ocr || ocr.status !== "not_started") return;
+    if (autoStartRef.current === document.id || autoStartFailure?.id === document.id) return;
+    autoStartRef.current = document.id;
+    startOcr.mutate(
+      { id: document.id, force: false, autoRotate: uploadAutoRotate ?? ocr.auto_rotate },
+      {
+        onError: (error) =>
+          setAutoStartFailure({ id: document.id, message: getErrorMessage(error) }),
+      },
+    );
+  }, [document, ocr, startOcr, autoStartFailure, uploadAutoRotate]);
 
   if (query.isError) {
     return (
@@ -147,9 +134,12 @@ export function OcrPage() {
   const busy = startOcr.isPending || cancelOcr.isPending;
   const device = deviceKind(ocr.device);
   const deviceName = deviceLabel(ocr.device);
-  const estimate = estimateOcrTime(ocr.page_count, ocr.device);
   const DeviceIcon = device === "gpu" ? Zap : Cpu;
-  const rotate = autoRotate ?? ocr.auto_rotate;
+  const rotate =
+    rotationOverride?.id === document.id
+      ? rotationOverride.value
+      : (uploadAutoRotate ?? ocr.auto_rotate);
+  const setAutoRotate = (value: boolean) => setRotationOverride({ id: document.id, value });
 
   const start = (force: boolean) => {
     startOcr.mutate(
@@ -163,6 +153,7 @@ export function OcrPage() {
           });
           setConfirmRestart(false);
           setConfirmRun(false);
+          setAutoStartFailure(null);
         },
         onError: (error) => {
           toast.error("Could not start OCR", { description: getErrorMessage(error) });
@@ -204,7 +195,8 @@ export function OcrPage() {
             Add a searchable text layer
           </h2>
           <p className="mt-1 max-w-2xl text-[12.5px] leading-5 text-ink-soft">
-            PP-OCRv6 medium reads all {document.page_count.toLocaleString()} pages on this machine.{" "}
+            PP-OCRv6 medium reads {document.page_count.toLocaleString()}{" "}
+            {pluralize(document.page_count, "page")} on this machine.{" "}
             {rotate
               ? "Sideways or upside-down pages are turned upright in a working copy; the original is untouched."
               : "The scanned page images stay exactly as they are."}
@@ -281,78 +273,36 @@ export function OcrPage() {
 
           <div className="p-5 sm:p-6">
             {ocr.status === "not_started" ? (
-              <div>
-                <div className="max-w-2xl">
-                  <h3 className="font-display text-[24px] leading-tight text-ink">
-                    Make {document.page_count.toLocaleString()} scanned pages searchable
+              <div className="flex flex-wrap items-center gap-4">
+                <span
+                  className={cn(
+                    "grid size-12 shrink-0 place-items-center rounded-full border",
+                    autoStartError
+                      ? "border-[#e8b6b0] bg-danger-soft text-danger"
+                      : "border-line bg-surface-muted text-ink-soft",
+                  )}
+                >
+                  {autoStartError ? (
+                    <AlertTriangle className="size-5" />
+                  ) : (
+                    <LoaderCircle className="size-5 animate-spin" />
+                  )}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h3 className="font-display text-[22px] leading-tight text-ink">
+                    {autoStartError ? "OCR did not start" : "Starting OCR…"}
                   </h3>
-                  <p className="mt-2 text-[13px] leading-6 text-ink-soft">
-                    OCR is the long part. The first run downloads PP-OCRv6 model weights, then the
-                    worker renders and recognizes every page on{" "}
-                    {device === "gpu"
-                      ? "the GPU"
-                      : device === "auto"
-                        ? "available hardware"
-                        : "the CPU"}
-                    . Large bundles can still take a while, so it is safe to start now and come back
-                    later.
+                  <p className="mt-1 max-w-xl text-[12.5px] leading-5 text-ink-soft">
+                    {autoStartError ??
+                      `The worker is picking up ${document.page_count.toLocaleString()} ${pluralize(document.page_count, "page")} automatically. You can leave this page.`}
                   </p>
-                  {estimate ? (
-                    <p className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-line-soft bg-surface-muted px-2.5 py-1 text-[11px] text-ink-soft">
-                      <Timer className="size-3.5 text-accent" />
-                      Estimated OCR time:{" "}
-                      <strong className="font-semibold text-ink">{estimate}</strong> on {deviceName}
-                      <span className="text-ink-faint">(after models load)</span>
-                    </p>
-                  ) : null}
                 </div>
-
-                <div className="mt-5 grid gap-2.5 sm:grid-cols-3">
-                  {[
-                    {
-                      icon: <DeviceIcon className="size-4" />,
-                      title: `Local ${deviceName}`,
-                      copy: "No cloud service or upload.",
-                    },
-                    {
-                      icon: <Download className="size-4" />,
-                      title: "First-run models",
-                      copy: "Model weights download once.",
-                    },
-                    {
-                      icon: <Timer className="size-4" />,
-                      title: "Runs in background",
-                      copy: "You can leave this page.",
-                    },
-                  ].map((item) => (
-                    <div
-                      key={item.title}
-                      className="rounded-lg border border-line-soft bg-surface-muted p-3"
-                    >
-                      <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-ink">
-                        <span className="text-accent">{item.icon}</span>
-                        {item.title}
-                      </p>
-                      <p className="mt-1 text-[10.5px] leading-4 text-ink-soft">{item.copy}</p>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="mt-5 max-w-xl">
-                  <AutoRotateToggle checked={rotate} onChange={setAutoRotate} disabled={busy} />
-                </div>
-
-                <div className="mt-4 flex flex-wrap items-center gap-3">
-                  <Button variant="primary" size="lg" onClick={() => start(false)} disabled={busy}>
+                {autoStartError ? (
+                  <Button variant="primary" onClick={() => start(false)} disabled={busy}>
                     <Play className="size-4" />
-                    {startOcr.isPending ? "Starting…" : "Start OCR"}
+                    {startOcr.isPending ? "Starting…" : "Retry OCR"}
                   </Button>
-                  <p className="text-[11px] text-ink-faint">
-                    {estimate
-                      ? `Estimated OCR time: ${estimate} on ${deviceName} for this ${document.page_count.toLocaleString()}-page scan.`
-                      : "Runtime depends on the hardware selected by auto mode."}
-                  </p>
-                </div>
+                ) : null}
               </div>
             ) : null}
 

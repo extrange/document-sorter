@@ -10,6 +10,7 @@ interface ThumbnailProps {
   imageClassName?: string;
   alt?: string;
   eager?: boolean;
+  version?: string;
 }
 
 export function Thumbnail({
@@ -19,6 +20,7 @@ export function Thumbnail({
   imageClassName,
   alt,
   eager = false,
+  version,
 }: ThumbnailProps) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -37,7 +39,7 @@ export function Thumbnail({
         </div>
       ) : (
         <img
-          src={thumbnailUrl(documentId, page)}
+          src={thumbnailUrl(documentId, page, version)}
           alt={alt ?? `Page ${page}`}
           loading={eager ? "eager" : "lazy"}
           decoding="async"

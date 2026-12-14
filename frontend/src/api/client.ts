@@ -141,6 +141,14 @@ export const api = {
     });
   },
 
+  setPageRotation(id: string, page: number, rotation: number): Promise<DocumentDetail> {
+    return request<DocumentDetail>(`/documents/${encodeURIComponent(id)}/pages/${page}/rotation`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rotation }),
+    });
+  },
+
   updateSplit(id: string, payload: SplitUpdatePayload): Promise<DocumentDetail> {
     return request<DocumentDetail>(`/documents/${encodeURIComponent(id)}/split`, {
       method: "PUT",
@@ -226,12 +234,17 @@ export function uploadDocument(
   });
 }
 
-export function thumbnailUrl(documentId: string, page: number): string {
-  return `${API_BASE}/documents/${encodeURIComponent(documentId)}/pages/${page}/thumbnail`;
+function pageImageUrl(documentId: string, page: number, kind: string, version?: string): string {
+  const base = `${API_BASE}/documents/${encodeURIComponent(documentId)}/pages/${page}/${kind}`;
+  return version ? `${base}?v=${encodeURIComponent(version)}` : base;
 }
 
-export function previewUrl(documentId: string, page: number): string {
-  return `${API_BASE}/documents/${encodeURIComponent(documentId)}/pages/${page}/preview`;
+export function thumbnailUrl(documentId: string, page: number, version?: string): string {
+  return pageImageUrl(documentId, page, "thumbnail", version);
+}
+
+export function previewUrl(documentId: string, page: number, version?: string): string {
+  return pageImageUrl(documentId, page, "preview", version);
 }
 
 export function ocrPdfUrl(documentId: string): string {

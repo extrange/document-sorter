@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, FileWarning, LoaderCircle } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  FileWarning,
+  LoaderCircle,
+  RotateCcw,
+  RotateCw,
+  Undo2,
+} from "lucide-react";
 import { previewUrl } from "@/api/client";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -10,7 +18,11 @@ interface PagePreviewDialogProps {
   filename: string;
   page: number | null;
   pageCount: number;
+  imageVersion: string;
+  rotation: number;
+  rotating?: boolean;
   onPageChange: (page: number) => void;
+  onRotate: (rotation: number) => void;
   onClose: () => void;
 }
 
@@ -19,7 +31,11 @@ export function PagePreviewDialog({
   filename,
   page,
   pageCount,
+  imageVersion,
+  rotation,
+  rotating = false,
   onPageChange,
+  onRotate,
   onClose,
 }: PagePreviewDialogProps) {
   const open = page != null;
@@ -80,19 +96,77 @@ export function PagePreviewDialog({
     >
       <div className="flex min-h-[320px] items-center justify-center p-4 sm:p-6">
         {page ? (
-          <PreviewImage key={`${documentId}-${page}`} documentId={documentId} page={page} />
+          <PreviewImage
+            key={`${documentId}-${page}`}
+            documentId={documentId}
+            page={page}
+            imageVersion={imageVersion}
+            rotation={rotation}
+            rotating={rotating}
+            onRotate={onRotate}
+          />
         ) : null}
       </div>
     </Modal>
   );
 }
 
-function PreviewImage({ documentId, page }: { documentId: string; page: number }) {
+function PreviewImage({
+  documentId,
+  page,
+  imageVersion,
+  rotation,
+  rotating,
+  onRotate,
+}: {
+  documentId: string;
+  page: number;
+  imageVersion: string;
+  rotation: number;
+  rotating: boolean;
+  onRotate: (rotation: number) => void;
+}) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
 
   return (
     <div className="relative flex min-h-[300px] w-full items-center justify-center">
+      <div className="absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-lg border border-line bg-surface/95 p-1 shadow-card backdrop-blur-[2px] sm:right-4 sm:top-4">
+        <button
+          type="button"
+          onClick={() => onRotate((rotation + 270) % 360)}
+          disabled={rotating}
+          aria-label="Rotate page left 90 degrees"
+          title="Rotate left 90°"
+          className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <RotateCcw className="size-4" />
+        </button>
+        <span className="min-w-7 text-center text-[10px] font-medium tabular-nums text-ink-faint">
+          {rotation}°
+        </span>
+        <button
+          type="button"
+          onClick={() => onRotate((rotation + 90) % 360)}
+          disabled={rotating}
+          aria-label="Rotate page right 90 degrees"
+          title="Rotate right 90°"
+          className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <RotateCw className="size-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onRotate(0)}
+          disabled={rotating || rotation === 0}
+          aria-label="Reset page rotation"
+          title="Reset rotation"
+          className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <Undo2 className="size-4" />
+        </button>
+      </div>
+
       {!loaded && !failed ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-ink-faint">
           <LoaderCircle className="size-5 animate-spin" />
@@ -107,7 +181,7 @@ function PreviewImage({ documentId, page }: { documentId: string; page: number }
         </div>
       ) : (
         <img
-          src={previewUrl(documentId, page)}
+          src={previewUrl(documentId, page, imageVersion)}
           alt={`Page ${page} of the scanned document`}
           onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}

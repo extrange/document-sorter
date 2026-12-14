@@ -75,6 +75,7 @@ class DocumentSummary(BaseModel):
 class DocumentDetail(DocumentSummary):
     split: SplitState
     validation: ValidationInfo
+    page_rotations: dict[str, int] = Field(default_factory=dict)
     source_available: bool = True
     ocr_pdf_available: bool = False
 
@@ -91,6 +92,10 @@ class SplitImportResponse(BaseModel):
 class OcrStartRequest(BaseModel):
     force: bool = False
     auto_rotate: bool = False
+
+
+class PageRotationUpdate(BaseModel):
+    rotation: int = 0
 
 
 class MessageResponse(BaseModel):

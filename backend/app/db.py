@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS documents (
     ocr_finished_at TEXT,
     ocr_cancel_requested INTEGER NOT NULL DEFAULT 0,
     ocr_auto_rotate INTEGER NOT NULL DEFAULT 0,
+    page_rotations_json TEXT NOT NULL DEFAULT '{}',
     split_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -42,6 +43,7 @@ _MUTABLE_COLUMNS = {
     "ocr_finished_at",
     "ocr_cancel_requested",
     "ocr_auto_rotate",
+    "page_rotations_json",
     "split_json",
     "updated_at",
 }
@@ -49,6 +51,26 @@ _MUTABLE_COLUMNS = {
 
 def utc_now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def parse_page_rotations(raw: str | None) -> dict[int, int]:
+    """Parse the stored manual page rotations, keeping valid clockwise turns."""
+    try:
+        payload = json.loads(raw or "{}")
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    rotations: dict[int, int] = {}
+    for key, value in payload.items():
+        try:
+            page = int(key)
+            rotation = int(value) % 360
+        except (TypeError, ValueError):
+            continue
+        if page >= 1 and rotation in {90, 180, 270}:
+            rotations[page] = rotation
+    return rotations
 
 
 class Database:
@@ -81,6 +103,11 @@ class Database:
             if "ocr_auto_rotate" not in columns:
                 conn.execute(
                     "ALTER TABLE documents ADD COLUMN ocr_auto_rotate INTEGER NOT NULL DEFAULT 0"
+                )
+            if "page_rotations_json" not in columns:
+                conn.execute(
+                    "ALTER TABLE documents ADD COLUMN page_rotations_json "
+                    "TEXT NOT NULL DEFAULT '{}'"
                 )
             conn.commit()
 

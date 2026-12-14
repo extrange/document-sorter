@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
 import uuid
@@ -11,12 +12,13 @@ from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
 from ..config import Settings
-from ..db import Database, utc_now
+from ..db import Database, parse_page_rotations, utc_now
 from ..schemas import (
     DocumentDetail,
     DocumentSummary,
     MessageResponse,
     OcrStartRequest,
+    PageRotationUpdate,
     SplitImportRequest,
     SplitImportResponse,
     SplitState,
@@ -30,6 +32,7 @@ from ..services.exporting import (
 from ..services.ocr_pipeline import split_from_row
 from ..services.pdf import (
     PdfError,
+    apply_page_rotations,
     create_thumbnail,
     inspect_pdf,
 )
@@ -225,9 +228,10 @@ def _page_image(request: Request, document_id: str, page_number: int, *, kind: s
     if page_number < 1 or page_number > row["page_count"]:
         raise HTTPException(status_code=404, detail="Page not found.")
     paths = document_paths(settings, document_id)
-    source = paths["oriented"] if paths["oriented"].exists() else paths["source"]
-    if not source.exists():
+    base = paths["oriented"] if paths["oriented"].exists() else paths["source"]
+    if not base.exists():
         raise HTTPException(status_code=404, detail="Source PDF not found.")
+    rotation = parse_page_rotations(row["page_rotations_json"]).get(page_number, 0)
     if kind == "preview":
         directory, width = paths["previews"], settings.preview_width
     else:
@@ -235,7 +239,7 @@ def _page_image(request: Request, document_id: str, page_number: int, *, kind: s
     output = directory / f"{page_number:05d}.jpg"
     if not output.exists():
         try:
-            create_thumbnail(source, page_number, output, width=width)
+            create_thumbnail(base, page_number, output, width=width, rotation=rotation)
         except PdfError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
     return FileResponse(
@@ -243,6 +247,56 @@ def _page_image(request: Request, document_id: str, page_number: int, *, kind: s
         media_type="image/jpeg",
         headers={"Cache-Control": "no-cache"},
     )
+
+
+@router.put("/{document_id}/pages/{page_number}/rotation", response_model=DocumentDetail)
+def set_page_rotation(
+    request: Request,
+    document_id: str,
+    page_number: int,
+    payload: PageRotationUpdate,
+) -> DocumentDetail:
+    row = _get_row(request, document_id)
+    if page_number < 1 or page_number > row["page_count"]:
+        raise HTTPException(status_code=404, detail="Page not found.")
+    if row["ocr_status"] in {"running", "queued"}:
+        raise HTTPException(status_code=409, detail="Wait for OCR to finish before rotating pages.")
+    rotation = int(payload.rotation) % 360
+    if rotation not in {0, 90, 180, 270}:
+        raise HTTPException(status_code=422, detail="Rotation must be 0, 90, 180 or 270 degrees.")
+
+    database = _database(request)
+    settings = _settings(request)
+    rotations = parse_page_rotations(row["page_rotations_json"])
+    previous = row["page_rotations_json"]
+    if rotation:
+        rotations[page_number] = rotation
+    else:
+        rotations.pop(page_number, None)
+    database.update(
+        document_id,
+        page_rotations_json=json.dumps({str(page): value for page, value in rotations.items()}),
+    )
+
+    folder = settings.documents_dir / document_id
+    for name in ("thumbnails", "previews"):
+        (folder / name / f"{page_number:05d}.jpg").unlink(missing_ok=True)
+
+    ocr_pdf = folder / "ocr.pdf"
+    if ocr_pdf.exists():
+        paths = document_paths(settings, document_id)
+        if paths["oriented"].exists():
+            base = paths["oriented"]
+        elif paths["stripped"].exists():
+            base = paths["stripped"]
+        else:
+            base = paths["source"]
+        try:
+            apply_page_rotations(ocr_pdf, base, rotations)
+        except PdfError as exc:
+            database.update(document_id, page_rotations_json=previous)
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return document_detail(database.get(document_id), settings)
 
 
 @router.put("/{document_id}/split", response_model=DocumentDetail)

@@ -82,6 +82,13 @@ export function useCancelOcr() {
   return useDocumentMutation(({ id }: { id: string }) => api.cancelOcr(id));
 }
 
+export function useSetPageRotation() {
+  return useDocumentMutation(
+    ({ id, page, rotation }: { id: string; page: number; rotation: number }) =>
+      api.setPageRotation(id, page, rotation),
+  );
+}
+
 export function useDeleteDocument() {
   const queryClient = useQueryClient();
   return useMutation({
