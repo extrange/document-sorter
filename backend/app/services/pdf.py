@@ -1,0 +1,325 @@
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+
+import pymupdf as fitz
+from PIL import Image
+
+logger = logging.getLogger(__name__)
+
+
+class PdfError(RuntimeError):
+    pass
+
+
+def open_pdf(path: Path) -> fitz.Document:
+    try:
+        document = fitz.open(path)
+    except Exception as exc:  # pragma: no cover - depends on malformed files
+        raise PdfError(f"Could not open PDF: {exc}") from exc
+    if document.needs_pass:
+        document.close()
+        raise PdfError("This PDF is password protected. Remove the password and try again.")
+    if document.page_count < 1:
+        document.close()
+        raise PdfError("The PDF contains no pages.")
+    return document
+
+
+def inspect_pdf(path: Path) -> int:
+    document = open_pdf(path)
+    try:
+        return document.page_count
+    finally:
+        document.close()
+
+
+def _has_text(path: Path) -> bool:
+    document = open_pdf(path)
+    try:
+        if document.page_count < 1:
+            return False
+        return any(page.get_text("text").strip() for page in document)
+    finally:
+        document.close()
+
+
+def _run_ghostscript_strip(source: Path, target: Path, timeout: int) -> None:
+    executable = shutil.which("gs")
+    if not executable:
+        raise PdfError("Ghostscript (gs) is required to strip the PDF text layer.")
+    command = [
+        executable,
+        "-q",
+        "-dNOPAUSE",
+        "-dBATCH",
+        "-dSAFER",
+        "-sDEVICE=pdfwrite",
+        "-dCompatibilityLevel=1.7",
+        "-dPDFSETTINGS=/prepress",
+        "-dFILTERTEXT",
+        "-dPassThroughJPEGImages=true",
+        f"-sOutputFile={target}",
+        str(source),
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PdfError("Timed out while stripping the PDF text layer.") from exc
+    if result.returncode != 0 or not target.exists():
+        detail = (result.stderr or result.stdout or "unknown Ghostscript error").strip()
+        raise PdfError(f"Ghostscript could not strip the text layer: {detail[-1000:]}")
+
+
+def _rasterize_without_text(source: Path, target: Path, dpi: int) -> None:
+    source_doc = open_pdf(source)
+    output = fitz.open()
+    try:
+        for page in source_doc:
+            pixmap = page.get_pixmap(dpi=dpi, alpha=False, colorspace=fitz.csRGB)
+            width_pt = pixmap.width * 72.0 / dpi
+            height_pt = pixmap.height * 72.0 / dpi
+            new_page = output.new_page(width=width_pt, height=height_pt)
+            image_bytes = pixmap.tobytes("jpeg", jpg_quality=92)
+            new_page.insert_image(new_page.rect, stream=image_bytes)
+        output.save(target, garbage=3, deflate=True)
+    finally:
+        output.close()
+        source_doc.close()
+
+
+def strip_text_layer(
+    source: Path,
+    target: Path,
+    *,
+    dpi: int = 300,
+    timeout: int = 1800,
+) -> str:
+    """Create a text-free copy of *source*, preserving pages and images where possible.
+
+    Returns the strategy used: ``ghostscript`` or ``raster``.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source_pages = inspect_pdf(source)
+    temp = target.with_name(f"{target.stem}.tmp{target.suffix}")
+    temp.unlink(missing_ok=True)
+    strategy = "ghostscript"
+    try:
+        _run_ghostscript_strip(source, temp, timeout)
+        stripped_pages = inspect_pdf(temp)
+        if stripped_pages != source_pages:
+            raise PdfError(
+                f"Text stripping changed the page count ({source_pages} -> {stripped_pages})."
+            )
+        if _has_text(temp):
+            raise PdfError("Text remained after stripping the PDF text layer.")
+    except Exception as exc:
+        logger.warning("Ghostscript text stripping failed; using raster fallback: %s", exc)
+        temp.unlink(missing_ok=True)
+        _rasterize_without_text(source, temp, dpi)
+        strategy = "raster"
+        if _has_text(temp):
+            temp.unlink(missing_ok=True)
+            raise PdfError("Could not produce a text-free PDF.") from exc
+
+    temp.replace(target)
+    return strategy
+
+
+def render_page(path: Path, page_number: int, *, dpi: int) -> fitz.Pixmap:
+    """Render a 1-based page number to an RGB pixmap."""
+    document = open_pdf(path)
+    try:
+        if page_number < 1 or page_number > document.page_count:
+            raise PdfError(f"Page {page_number} is outside the document.")
+        page = document.load_page(page_number - 1)
+        return page.get_pixmap(dpi=dpi, alpha=False, colorspace=fitz.csRGB)
+    finally:
+        document.close()
+
+
+def _metadata_for(document: fitz.Document) -> dict[str, str]:
+    current = document.metadata or {}
+    keys = (
+        "title",
+        "author",
+        "subject",
+        "keywords",
+        "creator",
+        "producer",
+        "creationDate",
+        "modDate",
+    )
+    return {key: current.get(key, "") or "" for key in keys}
+
+
+def _needs_cjk_font(text: str) -> bool:
+    try:
+        text.encode("latin-1")
+        return False
+    except UnicodeEncodeError:
+        return True
+
+
+def _fit_font_size(text: str, fontname: str, box_width: float, box_height: float) -> float:
+    height_size = max(1.0, box_height * 0.82)
+    try:
+        unit_width = fitz.get_text_length(text, fontname=fontname, fontsize=1)
+    except Exception:
+        return min(height_size, 24.0)
+    if unit_width <= 0.01:
+        return min(height_size, 24.0)
+    width_size = max(1.0, box_width * 0.97 / unit_width)
+    return max(1.0, min(height_size, width_size, 48.0))
+
+
+def add_text_layer(
+    stripped_path: Path,
+    output_path: Path,
+    pages_data: list[dict],
+    *,
+    title: str,
+) -> dict[str, int]:
+    """Add invisible OCR text to a stripped PDF using pixel-space line boxes."""
+    document = open_pdf(stripped_path)
+    if len(pages_data) != document.page_count:
+        document.close()
+        raise PdfError("OCR page data does not match the PDF page count.")
+
+    inserted = 0
+    skipped = 0
+    try:
+        for index, page_data in enumerate(pages_data):
+            page = document.load_page(index)
+            rect = page.rect
+            image_width = float(page_data.get("image_width") or 1)
+            image_height = float(page_data.get("image_height") or 1)
+            scale_x = rect.width / image_width
+            scale_y = rect.height / image_height
+
+            for line in page_data.get("lines", []):
+                text = str(line.get("text") or "").strip()
+                box = line.get("box")
+                if not text or not isinstance(box, list) or len(box) != 4:
+                    skipped += 1
+                    continue
+                try:
+                    x0, y0, x1, y1 = (float(value) for value in box)
+                except (TypeError, ValueError):
+                    skipped += 1
+                    continue
+                x0_pt = max(0.0, min(rect.width, x0 * scale_x))
+                x1_pt = max(0.0, min(rect.width, x1 * scale_x))
+                y0_pt = max(0.0, min(rect.height, y0 * scale_y))
+                y1_pt = max(0.0, min(rect.height, y1 * scale_y))
+                box_width = max(0.5, x1_pt - x0_pt)
+                box_height = max(0.5, y1_pt - y0_pt)
+                fontname = "china-s" if _needs_cjk_font(text) else "helv"
+                fontsize = _fit_font_size(text, fontname, box_width, box_height)
+                baseline = min(rect.height - 0.5, y1_pt - fontsize * 0.12)
+                try:
+                    page.insert_text(
+                        fitz.Point(x0_pt, baseline),
+                        text,
+                        fontname=fontname,
+                        fontsize=fontsize,
+                        color=(0, 0, 0),
+                        render_mode=3,
+                        overlay=True,
+                    )
+                    inserted += 1
+                except Exception:
+                    skipped += 1
+
+        metadata = _metadata_for(document)
+        metadata.update(
+            {
+                "title": title,
+                "subject": "Searchable OCR text layer generated with PP-OCRv6 medium",
+                "creator": "Document Sorter",
+                "producer": "Document Sorter / PP-OCRv6",
+            }
+        )
+        document.set_metadata(metadata)
+        temp = output_path.with_name(f"{output_path.stem}.tmp{output_path.suffix}")
+        document.save(temp, garbage=3, deflate=True)
+        temp.replace(output_path)
+    finally:
+        document.close()
+
+    return {"inserted": inserted, "skipped": skipped}
+
+
+def extract_text_by_page(path: Path) -> list[str]:
+    document = open_pdf(path)
+    try:
+        return [page.get_text("text") for page in document]
+    finally:
+        document.close()
+
+
+def create_thumbnail(
+    source: Path,
+    page_number: int,
+    output_path: Path,
+    *,
+    width: int,
+    quality: int = 82,
+) -> None:
+    document = open_pdf(source)
+    try:
+        if page_number < 1 or page_number > document.page_count:
+            raise PdfError(f"Page {page_number} is outside the document.")
+        page = document.load_page(page_number - 1)
+        scale = max(0.05, min(4.0, width / page.rect.width))
+        pixmap = page.get_pixmap(
+            matrix=fitz.Matrix(scale, scale),
+            alpha=False,
+            colorspace=fitz.csRGB,
+        )
+        image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temp = output_path.with_name(f"{output_path.stem}.{uuid.uuid4().hex}.tmp.jpg")
+        image.save(temp, format="JPEG", quality=quality, optimize=True)
+        temp.replace(output_path)
+    finally:
+        document.close()
+
+
+def slice_pdf(
+    source: Path,
+    pages: list[int],
+    output_path: Path,
+    *,
+    title: str,
+    subject: str,
+) -> None:
+    if not pages:
+        raise PdfError("Cannot create a PDF from an empty page list.")
+    source_doc = open_pdf(source)
+    output = fitz.open()
+    try:
+        for page_number in sorted(set(pages)):
+            if page_number < 1 or page_number > source_doc.page_count:
+                raise PdfError(f"Page {page_number} is outside the document.")
+            output.insert_pdf(source_doc, from_page=page_number - 1, to_page=page_number - 1)
+        metadata = _metadata_for(output)
+        metadata.update({"title": title, "subject": subject, "creator": "Document Sorter"})
+        output.set_metadata(metadata)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temp = output_path.with_name(f"{output_path.stem}.tmp{output_path.suffix}")
+        output.save(temp, garbage=3, deflate=True)
+        temp.replace(output_path)
+    finally:
+        output.close()
+        source_doc.close()

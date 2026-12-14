@@ -1,0 +1,8 @@
+node_modules
+dist
+data
+MinerU
+backend/.venv
+devenv.lock
+flake.lock
+ocr-comparison

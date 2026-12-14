@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from .config import Settings
+from .schemas import SplitState
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS documents (
+    id TEXT PRIMARY KEY,
+    original_filename TEXT NOT NULL,
+    page_count INTEGER NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    ocr_status TEXT NOT NULL DEFAULT 'not_started',
+    ocr_error TEXT,
+    ocr_message TEXT,
+    ocr_pages_done INTEGER NOT NULL DEFAULT 0,
+    ocr_started_at TEXT,
+    ocr_finished_at TEXT,
+    ocr_cancel_requested INTEGER NOT NULL DEFAULT 0,
+    split_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_documents_created ON documents(created_at DESC);
+"""
+
+_MUTABLE_COLUMNS = {
+    "ocr_status",
+    "ocr_error",
+    "ocr_message",
+    "ocr_pages_done",
+    "ocr_started_at",
+    "ocr_finished_at",
+    "ocr_cancel_requested",
+    "split_json",
+    "updated_at",
+}
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+class Database:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.path = settings.db_path
+        self._write_lock = threading.Lock()
+
+    def connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=30000")
+        return conn
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        conn = self.connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def init(self) -> None:
+        self.settings.ensure_dirs()
+        with self.connection() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(SCHEMA)
+            conn.commit()
+
+    def create(
+        self,
+        *,
+        document_id: str,
+        original_filename: str,
+        page_count: int,
+        size_bytes: int,
+        split: SplitState,
+    ) -> sqlite3.Row:
+        now = utc_now()
+        with self._write_lock, self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO documents (
+                    id, original_filename, page_count, size_bytes,
+                    ocr_status, ocr_pages_done, ocr_cancel_requested,
+                    split_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'not_started', 0, 0, ?, ?, ?)
+                """,
+                (
+                    document_id,
+                    original_filename,
+                    page_count,
+                    size_bytes,
+                    split.model_dump_json(),
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+        row = self.get(document_id)
+        assert row is not None
+        return row
+
+    def get(self, document_id: str) -> sqlite3.Row | None:
+        with self.connection() as conn:
+            return conn.execute("SELECT * FROM documents WHERE id = ?", (document_id,)).fetchone()
+
+    def list(self, limit: int = 200) -> list[sqlite3.Row]:
+        with self.connection() as conn:
+            return list(
+                conn.execute(
+                    "SELECT * FROM documents ORDER BY created_at DESC LIMIT ?", (limit,)
+                ).fetchall()
+            )
+
+    def update(self, document_id: str, **fields: Any) -> None:
+        unknown = set(fields) - _MUTABLE_COLUMNS
+        if unknown:
+            raise ValueError(f"Unknown document columns: {sorted(unknown)}")
+        if not fields:
+            return
+        fields.setdefault("updated_at", utc_now())
+        assignments = ", ".join(f"{column} = ?" for column in fields)
+        values = [fields[column] for column in fields]
+        with self._write_lock, self.connection() as conn:
+            conn.execute(
+                f"UPDATE documents SET {assignments} WHERE id = ?",
+                [*values, document_id],
+            )
+            conn.commit()
+
+    def set_split(self, document_id: str, split: SplitState) -> None:
+        self.update(document_id, split_json=split.model_dump_json())
+
+    def get_split(self, row: sqlite3.Row) -> SplitState:
+        return SplitState.model_validate(json.loads(row["split_json"]))
+
+    def delete(self, document_id: str) -> bool:
+        with self._write_lock, self.connection() as conn:
+            cursor = conn.execute("DELETE FROM documents WHERE id = ?", (document_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def claim_ocr(self, document_id: str) -> bool:
+        now = utc_now()
+        with self._write_lock, self.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE documents
+                SET ocr_status = 'running',
+                    ocr_error = NULL,
+                    ocr_message = 'Preparing document',
+                    ocr_started_at = ?,
+                    ocr_finished_at = NULL,
+                    ocr_cancel_requested = 0,
+                    updated_at = ?
+                WHERE id = ? AND ocr_status = 'queued'
+                """,
+                (now, now, document_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def requeue_interrupted(self) -> list[str]:
+        now = utc_now()
+        with self._write_lock, self.connection() as conn:
+            conn.execute(
+                """
+                UPDATE documents
+                SET ocr_status = 'queued',
+                    ocr_message = 'Interrupted, waiting to resume',
+                    ocr_cancel_requested = 0,
+                    updated_at = ?
+                WHERE ocr_status = 'running'
+                """,
+                (now,),
+            )
+            rows = conn.execute(
+                "SELECT id FROM documents WHERE ocr_status = 'queued' ORDER BY created_at"
+            ).fetchall()
+            conn.commit()
+        return [row["id"] for row in rows]
+
+    def cancel_requested(self, document_id: str) -> bool:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT ocr_cancel_requested FROM documents WHERE id = ?", (document_id,)
+            ).fetchone()
+        return bool(row and row["ocr_cancel_requested"])
+
+    def clear_ocr_artifacts(self, document_id: str) -> None:
+        root = self.settings.documents_dir / document_id
+        for path in [root / "ocr.pdf", root / "stripped.pdf"]:
+            path.unlink(missing_ok=True)
+        pages_dir = root / "ocr_pages"
+        if pages_dir.exists():
+            for path in pages_dir.glob("*.json"):
+                path.unlink(missing_ok=True)
+        thumb_dir = root / "thumbnails"
+        if thumb_dir.exists():
+            for path in thumb_dir.glob("*"):
+                path.unlink(missing_ok=True)
+        preview_dir = root / "previews"
+        if preview_dir.exists():
+            for path in preview_dir.glob("*"):
+                path.unlink(missing_ok=True)
+        self.update(
+            document_id,
+            ocr_status="not_started",
+            ocr_pages_done=0,
+            ocr_error=None,
+            ocr_message=None,
+            ocr_started_at=None,
+            ocr_finished_at=None,
+            ocr_cancel_requested=0,
+        )
+
+    def document_dir(self, document_id: str) -> Path:
+        return self.settings.documents_dir / document_id

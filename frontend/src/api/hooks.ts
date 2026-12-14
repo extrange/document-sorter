@@ -1,0 +1,83 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "@/api/client";
+import type { DocumentDetail } from "@/api/types";
+
+export const queryKeys = {
+  documents: ["documents"] as const,
+  list: ["documents", "list"] as const,
+  detail: (id: string) => ["documents", "detail", id] as const,
+  splitYaml: (id: string) => ["documents", "yaml", id] as const,
+};
+
+export function useDocuments() {
+  return useQuery({
+    queryKey: queryKeys.list,
+    queryFn: ({ signal }) => api.listDocuments(signal),
+    staleTime: 4_000,
+    refetchInterval: (query) => {
+      const documents = query.state.data;
+      if (!documents) return false;
+      return documents.some(
+        (document) => document.ocr.status === "queued" || document.ocr.status === "running",
+      )
+        ? 2_000
+        : false;
+    },
+  });
+}
+
+export function useSplitYaml(id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.splitYaml(id),
+    queryFn: ({ signal }) => api.getSplitYaml(id, signal),
+    enabled,
+    staleTime: 0,
+  });
+}
+
+export function useDocument(id: string | undefined) {
+  return useQuery({
+    queryKey: queryKeys.detail(id ?? ""),
+    queryFn: ({ signal }) => api.getDocument(id as string, signal),
+    enabled: Boolean(id),
+    staleTime: 0,
+    refetchInterval: (query) => {
+      const status = query.state.data?.ocr.status;
+      return status === "queued" || status === "running" ? 1_000 : false;
+    },
+  });
+}
+
+function useDocumentMutation<TVariables>(
+  mutationFn: (variables: TVariables) => Promise<DocumentDetail>,
+) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: (document) => {
+      queryClient.setQueryData(queryKeys.detail(document.id), document);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.list });
+    },
+  });
+}
+
+export function useStartOcr() {
+  return useDocumentMutation(({ id, force }: { id: string; force: boolean }) =>
+    api.startOcr(id, force),
+  );
+}
+
+export function useCancelOcr() {
+  return useDocumentMutation(({ id }: { id: string }) => api.cancelOcr(id));
+}
+
+export function useDeleteDocument() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.deleteDocument(id),
+    onSuccess: (_result, id) => {
+      queryClient.removeQueries({ queryKey: queryKeys.detail(id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.list });
+    },
+  });
+}

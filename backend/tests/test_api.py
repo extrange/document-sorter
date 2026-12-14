@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import io
+import time
+import zipfile
+from pathlib import Path
+
+from app.main import create_app
+from app.services.pdf import extract_text_by_page
+from fastapi.testclient import TestClient
+
+
+def _wait_for_ocr(client: TestClient, document_id: str, timeout: float = 20.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/documents/{document_id}")
+        assert response.status_code == 200
+        payload = response.json()
+        if payload["ocr"]["status"] in {"done", "failed", "cancelled"}:
+            return payload
+        time.sleep(0.05)
+    raise AssertionError("OCR did not finish in time")
+
+
+def test_upload_ocr_split_and_export(settings, sample_pdf: Path) -> None:
+    app = create_app(settings)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/documents",
+            files={"file": ("sample.pdf", sample_pdf.read_bytes(), "application/pdf")},
+        )
+        assert response.status_code == 201, response.text
+        document = response.json()
+        document_id = document["id"]
+        assert document["page_count"] == 3
+        assert document["split"]["documents"] == []
+        assert document["validation"]["unassigned_pages"] == [1, 2, 3]
+        assert not document["validation"]["can_export"]
+
+        response = client.post(f"/api/documents/{document_id}/ocr", json={"force": False})
+        assert response.status_code == 202, response.text
+
+        document = _wait_for_ocr(client, document_id)
+        assert document["ocr"]["status"] == "done", document
+        assert document["ocr_pdf_available"]
+        assert document["ocr"]["can_download"]
+
+        response = client.get(f"/api/documents/{document_id}/files/ocr.pdf")
+        assert response.status_code == 200
+        ocr_path = Path(settings.data_dir) / "downloaded-ocr.pdf"
+        ocr_path.write_bytes(response.content)
+        text = "\n".join(extract_text_by_page(ocr_path))
+        assert "Mock OCR text for page 1" in text
+
+        response = client.put(
+            f"/api/documents/{document_id}/split",
+            json={
+                "documents": [
+                    {"title": "First", "pages": [1, 2]},
+                    {"title": "Second", "pages": [3]},
+                ],
+                "excluded_pages": [],
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["validation"]["can_export"]
+
+        response = client.get(f"/api/documents/{document_id}/export.zip")
+        assert response.status_code == 200, response.text
+        archive = zipfile.ZipFile(io.BytesIO(response.content))
+        names = archive.namelist()
+        assert "manifest.yaml" in names
+        assert any(name.startswith("001 - First") for name in names)
+        assert any(name.startswith("002 - Second") for name in names)
+
+        yaml_response = client.get(f"/api/documents/{document_id}/split.yaml")
+        assert yaml_response.status_code == 200
+        assert "documents:" in yaml_response.text
+
+
+def test_exclusions_and_duplicate_validation(settings, sample_pdf: Path) -> None:
+    app = create_app(settings)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/documents",
+            files={"file": ("sample.pdf", sample_pdf.read_bytes(), "application/pdf")},
+        )
+        document_id = response.json()["id"]
+
+        response = client.put(
+            f"/api/documents/{document_id}/split",
+            json={
+                "documents": [{"title": "Only", "pages": [1, 2]}],
+                "excluded_pages": [3],
+            },
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["validation"]["can_export"]
+        assert payload["validation"]["excluded_count"] == 1
+
+        response = client.put(
+            f"/api/documents/{document_id}/split",
+            json={
+                "documents": [
+                    {"title": "A", "pages": [1, 2]},
+                    {"title": "B", "pages": [2, 3]},
+                ],
+                "excluded_pages": [],
+            },
+        )
+        assert response.status_code == 200, response.text
+        validation = response.json()["validation"]
+        assert not validation["can_export"]
+        assert validation["duplicate_pages"][0]["page"] == 2
+
+        response = client.get(f"/api/documents/{document_id}/export.zip")
+        assert response.status_code == 409
+
+
+def test_yaml_import(settings, sample_pdf: Path) -> None:
+    app = create_app(settings)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/documents",
+            files={"file": ("sample.pdf", sample_pdf.read_bytes(), "application/pdf")},
+        )
+        document_id = response.json()["id"]
+
+        yaml_text = """\
+version: 1
+excluded_pages: "3"
+documents:
+  - title: Imported
+    pages: "1-2"
+"""
+        response = client.post(
+            f"/api/documents/{document_id}/split/import",
+            json={"yaml": yaml_text},
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["document"]["split"]["documents"][0]["title"] == "Imported"
+        assert payload["document"]["validation"]["can_export"]
+
+        response = client.post(
+            f"/api/documents/{document_id}/split/import",
+            json={"yaml": "documents:\n  - title: X\n    pages: 9\n"},
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"]["errors"]

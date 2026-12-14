@@ -1,0 +1,359 @@
+from __future__ import annotations
+
+import shutil
+import sqlite3
+import uuid
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile, status
+from fastapi.responses import FileResponse, Response
+from starlette.background import BackgroundTask
+
+from ..config import Settings
+from ..db import Database, utc_now
+from ..schemas import (
+    DocumentDetail,
+    DocumentSummary,
+    MessageResponse,
+    OcrStartRequest,
+    SplitImportRequest,
+    SplitImportResponse,
+    SplitState,
+    SplitUpdate,
+)
+from ..services.exporting import (
+    create_export_zip,
+    create_segment_pdf,
+    safe_filename,
+)
+from ..services.ocr_pipeline import split_from_row
+from ..services.pdf import (
+    PdfError,
+    create_thumbnail,
+    inspect_pdf,
+)
+from ..services.serializers import document_detail, document_paths, document_summary
+from ..splitting import SplitValidationError, normalize_split, validate_split
+from ..yaml_split import YamlImportError, dump_split_yaml, parse_split_yaml
+
+router = APIRouter(prefix="/api/documents", tags=["documents"])
+
+
+def _settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def _database(request: Request) -> Database:
+    return request.app.state.database
+
+
+def _get_row(request: Request, document_id: str) -> sqlite3.Row:
+    row = _database(request).get(document_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return row
+
+
+def _clean_upload_name(filename: str | None) -> str:
+    name = Path(filename or "document.pdf").name
+    name = "".join(ch for ch in name if ch.isprintable()).strip()
+    return (name or "document.pdf")[:255]
+
+
+@router.get("", response_model=list[DocumentSummary])
+def list_documents(request: Request) -> list[DocumentSummary]:
+    settings = _settings(request)
+    return [document_summary(row, settings) for row in _database(request).list()]
+
+
+@router.post("", response_model=DocumentDetail, status_code=status.HTTP_201_CREATED)
+async def upload_document(request: Request, file: UploadFile = File(...)) -> DocumentDetail:
+    settings = _settings(request)
+    database = _database(request)
+    filename = _clean_upload_name(file.filename)
+    document_id = uuid.uuid4().hex
+    folder = settings.documents_dir / document_id
+    folder.mkdir(parents=True, exist_ok=False)
+    temp_path = folder / "source.upload"
+
+    total = 0
+    try:
+        with temp_path.open("wb") as output:
+            while chunk := await file.read(1024 * 1024):
+                total += len(chunk)
+                if total > settings.max_upload_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=f"PDF is larger than the {settings.max_upload_mb} MB limit.",
+                    )
+                output.write(chunk)
+        await file.close()
+        if total == 0:
+            raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+        with temp_path.open("rb") as handle:
+            if handle.read(5) != b"%PDF-":
+                raise HTTPException(status_code=400, detail="The uploaded file is not a PDF.")
+        source = folder / "source.pdf"
+        temp_path.replace(source)
+        try:
+            page_count = inspect_pdf(source)
+        except PdfError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        from ..splitting import default_split
+
+        split = default_split(filename, page_count)
+        row = database.create(
+            document_id=document_id,
+            original_filename=filename,
+            page_count=page_count,
+            size_bytes=total,
+            split=split,
+        )
+        return document_detail(row, settings)
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+@router.get("/{document_id}", response_model=DocumentDetail)
+def get_document(request: Request, document_id: str) -> DocumentDetail:
+    row = _get_row(request, document_id)
+    return document_detail(row, _settings(request))
+
+
+@router.delete("/{document_id}", response_model=MessageResponse)
+def delete_document(request: Request, document_id: str) -> MessageResponse:
+    row = _get_row(request, document_id)
+    if row["ocr_status"] in {"running", "queued"}:
+        raise HTTPException(status_code=409, detail="Stop OCR before deleting this document.")
+    settings = _settings(request)
+    shutil.rmtree(settings.documents_dir / document_id, ignore_errors=True)
+    _database(request).delete(document_id)
+    return MessageResponse(message="Document deleted.")
+
+
+@router.post("/{document_id}/ocr", response_model=DocumentDetail, status_code=202)
+def start_ocr(
+    request: Request,
+    document_id: str,
+    payload: OcrStartRequest | None = None,
+) -> DocumentDetail:
+    row = _get_row(request, document_id)
+    database = _database(request)
+    settings = _settings(request)
+    force = bool(payload and payload.force)
+    ocr_status = row["ocr_status"]
+
+    if ocr_status in {"running", "queued"}:
+        raise HTTPException(status_code=409, detail="OCR is already running for this document.")
+    if ocr_status == "done" and not force:
+        raise HTTPException(
+            status_code=409,
+            detail="OCR is already complete. Use force=true to redo.",
+        )
+
+    if force:
+        database.clear_ocr_artifacts(document_id)
+    database.update(
+        document_id,
+        ocr_status="queued",
+        ocr_error=None,
+        ocr_message="Queued for OCR",
+        ocr_finished_at=None,
+        ocr_cancel_requested=0,
+    )
+    request.app.state.ocr_worker.enqueue(document_id)
+    return document_detail(database.get(document_id), settings)
+
+
+@router.post("/{document_id}/ocr/cancel", response_model=DocumentDetail)
+def cancel_ocr(request: Request, document_id: str) -> DocumentDetail:
+    row = _get_row(request, document_id)
+    database = _database(request)
+    settings = _settings(request)
+    if row["ocr_status"] == "running":
+        database.update(
+            document_id,
+            ocr_cancel_requested=1,
+            ocr_message="Cancelling after the current page",
+        )
+    elif row["ocr_status"] == "queued":
+        database.update(
+            document_id,
+            ocr_status="cancelled",
+            ocr_error=None,
+            ocr_message="OCR cancelled",
+            ocr_finished_at=utc_now(),
+        )
+    else:
+        raise HTTPException(status_code=409, detail="OCR is not running.")
+    return document_detail(database.get(document_id), settings)
+
+
+@router.get("/{document_id}/files/ocr.pdf")
+def download_ocr_pdf(request: Request, document_id: str) -> FileResponse:
+    row = _get_row(request, document_id)
+    path = _settings(request).documents_dir / document_id / "ocr.pdf"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="The OCR PDF is not ready.")
+    stem = Path(row["original_filename"]).stem
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=f"{stem}-ocr.pdf",
+    )
+
+
+@router.get("/{document_id}/pages/{page_number}/thumbnail")
+def page_thumbnail(request: Request, document_id: str, page_number: int) -> FileResponse:
+    return _page_image(request, document_id, page_number, kind="thumbnail")
+
+
+@router.get("/{document_id}/pages/{page_number}/preview")
+def page_preview(request: Request, document_id: str, page_number: int) -> FileResponse:
+    return _page_image(request, document_id, page_number, kind="preview")
+
+
+def _page_image(request: Request, document_id: str, page_number: int, *, kind: str) -> FileResponse:
+    row = _get_row(request, document_id)
+    settings = _settings(request)
+    if page_number < 1 or page_number > row["page_count"]:
+        raise HTTPException(status_code=404, detail="Page not found.")
+    paths = document_paths(settings, document_id)
+    source = paths["source"]
+    if not source.exists():
+        raise HTTPException(status_code=404, detail="Source PDF not found.")
+    if kind == "preview":
+        directory, width = paths["previews"], settings.preview_width
+    else:
+        directory, width = paths["thumbnails"], settings.thumb_width
+    output = directory / f"{page_number:05d}.jpg"
+    if not output.exists():
+        try:
+            create_thumbnail(source, page_number, output, width=width)
+        except PdfError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return FileResponse(
+        output,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.put("/{document_id}/split", response_model=DocumentDetail)
+def update_split(request: Request, document_id: str, payload: SplitUpdate) -> DocumentDetail:
+    row = _get_row(request, document_id)
+    database = _database(request)
+    settings = _settings(request)
+    try:
+        split = normalize_split(payload, row["page_count"])
+    except SplitValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    database.set_split(document_id, split)
+    return document_detail(database.get(document_id), settings)
+
+
+@router.post("/{document_id}/split/import", response_model=SplitImportResponse)
+def import_split(
+    request: Request, document_id: str, payload: SplitImportRequest
+) -> SplitImportResponse:
+    row = _get_row(request, document_id)
+    database = _database(request)
+    settings = _settings(request)
+    if len(payload.yaml) > 2_000_000:
+        raise HTTPException(status_code=413, detail="YAML input is too large.")
+    try:
+        split, warnings = parse_split_yaml(
+            payload.yaml,
+            page_count=row["page_count"],
+            source_filename=row["original_filename"],
+        )
+    except YamlImportError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": "Could not apply the YAML split.", "errors": exc.errors},
+        ) from exc
+    database.set_split(document_id, split)
+    return SplitImportResponse(
+        document=document_detail(database.get(document_id), settings),
+        warnings=warnings,
+    )
+
+
+@router.get("/{document_id}/split.yaml")
+def download_split_yaml(request: Request, document_id: str) -> Response:
+    row = _get_row(request, document_id)
+    split = split_from_row(row)
+    content = dump_split_yaml(split, source_filename=row["original_filename"])
+    filename = f"{Path(row['original_filename']).stem}-split.yaml"
+    return Response(
+        content=content,
+        media_type="application/yaml",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
+@router.get("/{document_id}/export.zip")
+def export_zip(request: Request, document_id: str) -> FileResponse:
+    row = _get_row(request, document_id)
+    settings = _settings(request)
+    split: SplitState = split_from_row(row)
+    validation = validate_split(split, row["page_count"])
+    if not validation.can_export:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "The split is not ready to export.",
+                "validation": validation.model_dump(),
+            },
+        )
+    ocr_pdf = settings.documents_dir / document_id / "ocr.pdf"
+    if not ocr_pdf.exists():
+        raise HTTPException(status_code=409, detail="The OCR PDF is not ready.")
+    try:
+        zip_path = create_export_zip(
+            settings=settings,
+            ocr_pdf=ocr_pdf,
+            split=split,
+            source_filename=row["original_filename"],
+            page_count=row["page_count"],
+        )
+    except PdfError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    filename = f"{Path(row['original_filename']).stem}-split.zip"
+    return FileResponse(
+        zip_path,
+        media_type="application/zip",
+        filename=filename,
+        background=BackgroundTask(shutil.rmtree, zip_path.parent, True),
+    )
+
+
+@router.get("/{document_id}/segments/{segment_id}.pdf")
+def download_segment(request: Request, document_id: str, segment_id: str) -> FileResponse:
+    row = _get_row(request, document_id)
+    settings = _settings(request)
+    split = split_from_row(row)
+    segment = next((item for item in split.documents if item.id == segment_id), None)
+    if segment is None:
+        raise HTTPException(status_code=404, detail="Subdocument not found.")
+    if not segment.pages:
+        raise HTTPException(status_code=409, detail="This subdocument has no pages.")
+    ocr_pdf = settings.documents_dir / document_id / "ocr.pdf"
+    if not ocr_pdf.exists():
+        raise HTTPException(status_code=409, detail="The OCR PDF is not ready.")
+    path = create_segment_pdf(
+        settings=settings,
+        ocr_pdf=ocr_pdf,
+        segment=segment,
+        source_filename=row["original_filename"],
+    )
+    filename = f"{safe_filename(segment.title, fallback='document')}.pdf"
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=filename,
+        background=BackgroundTask(shutil.rmtree, path.parent, True),
+    )

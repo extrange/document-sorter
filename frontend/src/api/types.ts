@@ -1,0 +1,79 @@
+export type OcrStatus = "not_started" | "queued" | "running" | "done" | "failed" | "cancelled";
+
+export interface OcrInfo {
+  status: OcrStatus;
+  pages_done: number;
+  page_count: number;
+  progress: number;
+  message: string | null;
+  error: string | null;
+  engine: string;
+  started_at: string | null;
+  finished_at: string | null;
+  cancel_requested: boolean;
+  can_download: boolean;
+}
+
+export interface DocumentSummary {
+  id: string;
+  filename: string;
+  page_count: number;
+  size_bytes: number;
+  created_at: string;
+  updated_at: string;
+  document_count: number;
+  ocr: OcrInfo;
+}
+
+export interface Segment {
+  id: string;
+  title: string;
+  pages: number[];
+}
+
+export interface SplitState {
+  documents: Segment[];
+  excluded_pages: number[];
+}
+
+export interface DuplicatePage {
+  page: number;
+  document_ids: string[];
+  titles: string[];
+}
+
+export interface ValidationInfo {
+  can_export: boolean;
+  total_pages: number;
+  assigned_count: number;
+  excluded_count: number;
+  unassigned_pages: number[];
+  duplicate_pages: DuplicatePage[];
+  conflicting_pages: number[];
+  empty_document_ids: string[];
+  missing_ranges: string[];
+  excluded_ranges: string[];
+  issues: string[];
+}
+
+export interface DocumentDetail extends DocumentSummary {
+  split: SplitState;
+  validation: ValidationInfo;
+  source_available: boolean;
+  ocr_pdf_available: boolean;
+}
+
+export interface SplitUpdatePayload {
+  documents: Array<{ id?: string; title: string; pages: number[] }>;
+  excluded_pages: number[];
+}
+
+export interface SplitImportResponse {
+  document: DocumentDetail;
+  warnings: string[];
+}
+
+export interface SplitDraft {
+  documents: Segment[];
+  excluded_pages: number[];
+}
