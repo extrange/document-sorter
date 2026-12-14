@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
 from ..config import Settings
-from ..db import Database, parse_page_rotations, utc_now
+from ..db import Database, parse_page_rotations, parse_stale_pages, utc_now
 from ..schemas import (
     DocumentDetail,
     DocumentSummary,
@@ -129,8 +129,10 @@ def get_document(request: Request, document_id: str) -> DocumentDetail:
 @router.delete("/{document_id}", response_model=MessageResponse)
 def delete_document(request: Request, document_id: str) -> MessageResponse:
     row = _get_row(request, document_id)
-    if row["ocr_status"] in {"running", "queued"}:
-        raise HTTPException(status_code=409, detail="Stop OCR before deleting this document.")
+    if row["ocr_status"] in {"running", "queued"} or parse_stale_pages(row["ocr_stale_pages_json"]):
+        raise HTTPException(
+            status_code=409, detail="Wait for OCR to finish before deleting this document."
+        )
     settings = _settings(request)
     shutil.rmtree(settings.documents_dir / document_id, ignore_errors=True)
     _database(request).delete(document_id)
@@ -147,8 +149,8 @@ def start_ocr(
     database = _database(request)
     settings = _settings(request)
     force = bool(payload and payload.force)
-    auto_rotate = bool(payload and payload.auto_rotate)
     ocr_status = row["ocr_status"]
+    pending_pages = parse_stale_pages(row["ocr_stale_pages_json"])
 
     if ocr_status in {"running", "queued"}:
         raise HTTPException(status_code=409, detail="OCR is already running for this document.")
@@ -157,9 +159,13 @@ def start_ocr(
             status_code=409,
             detail="OCR is already complete. Use force=true to redo.",
         )
+    if pending_pages and not force:
+        raise HTTPException(
+            status_code=409,
+            detail="Page OCR is still updating. Wait for it to finish before retrying.",
+        )
 
-    mode_changed = bool(row["ocr_auto_rotate"]) != auto_rotate
-    if force or mode_changed:
+    if force:
         database.clear_ocr_artifacts(document_id)
     database.update(
         document_id,
@@ -168,7 +174,6 @@ def start_ocr(
         ocr_message="Queued for OCR",
         ocr_finished_at=None,
         ocr_cancel_requested=0,
-        ocr_auto_rotate=int(auto_rotate),
     )
     request.app.state.ocr_worker.enqueue(document_id)
     return document_detail(database.get(document_id), settings)
@@ -259,14 +264,25 @@ def set_page_rotation(
     row = _get_row(request, document_id)
     if page_number < 1 or page_number > row["page_count"]:
         raise HTTPException(status_code=404, detail="Page not found.")
-    if row["ocr_status"] in {"running", "queued"}:
-        raise HTTPException(status_code=409, detail="Wait for OCR to finish before rotating pages.")
+    if row["ocr_status"] != "done":
+        raise HTTPException(status_code=409, detail="Finish OCR before rotating pages.")
+    pending_pages = parse_stale_pages(row["ocr_stale_pages_json"])
+    if page_number in pending_pages:
+        raise HTTPException(
+            status_code=409,
+            detail="OCR is still updating this page. Wait for it to finish.",
+        )
     rotation = int(payload.rotation) % 360
     if rotation not in {0, 90, 180, 270}:
         raise HTTPException(status_code=422, detail="Rotation must be 0, 90, 180 or 270 degrees.")
 
     database = _database(request)
     settings = _settings(request)
+    folder = settings.documents_dir / document_id
+    ocr_pdf = folder / "ocr.pdf"
+    if not ocr_pdf.exists():
+        raise HTTPException(status_code=409, detail="The OCR PDF is not ready.")
+
     rotations = parse_page_rotations(row["page_rotations_json"])
     previous = row["page_rotations_json"]
     if rotation:
@@ -278,24 +294,49 @@ def set_page_rotation(
         page_rotations_json=json.dumps({str(page): value for page, value in rotations.items()}),
     )
 
-    folder = settings.documents_dir / document_id
     for name in ("thumbnails", "previews"):
         (folder / name / f"{page_number:05d}.jpg").unlink(missing_ok=True)
 
-    ocr_pdf = folder / "ocr.pdf"
-    if ocr_pdf.exists():
-        paths = document_paths(settings, document_id)
-        if paths["oriented"].exists():
-            base = paths["oriented"]
-        elif paths["stripped"].exists():
-            base = paths["stripped"]
-        else:
-            base = paths["source"]
-        try:
-            apply_page_rotations(ocr_pdf, base, rotations)
-        except PdfError as exc:
-            database.update(document_id, page_rotations_json=previous)
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+    paths = document_paths(settings, document_id)
+    if paths["oriented"].exists():
+        base = paths["oriented"]
+    elif paths["stripped"].exists():
+        base = paths["stripped"]
+    else:
+        base = paths["source"]
+    try:
+        apply_page_rotations(ocr_pdf, base, rotations)
+    except PdfError as exc:
+        database.update(document_id, page_rotations_json=previous)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    (folder / "ocr_pages" / f"{page_number:05d}.json").unlink(missing_ok=True)
+    (folder / "render.pdf").unlink(missing_ok=True)
+    database.add_stale_page(document_id, page_number)
+    request.app.state.ocr_worker.enqueue_page(document_id, page_number)
+    return document_detail(database.get(document_id), settings)
+
+
+@router.post("/{document_id}/pages/{page_number}/ocr", response_model=DocumentDetail)
+def retry_page_ocr(
+    request: Request,
+    document_id: str,
+    page_number: int,
+) -> DocumentDetail:
+    row = _get_row(request, document_id)
+    if page_number < 1 or page_number > row["page_count"]:
+        raise HTTPException(status_code=404, detail="Page not found.")
+    if row["ocr_status"] != "done":
+        raise HTTPException(status_code=409, detail="Finish OCR before refreshing a page.")
+    settings = _settings(request)
+    ocr_pdf = settings.documents_dir / document_id / "ocr.pdf"
+    if not ocr_pdf.exists():
+        raise HTTPException(status_code=409, detail="The OCR PDF is not ready.")
+
+    database = _database(request)
+    if page_number not in parse_stale_pages(row["ocr_stale_pages_json"]):
+        database.add_stale_page(document_id, page_number)
+        request.app.state.ocr_worker.enqueue_page(document_id, page_number)
     return document_detail(database.get(document_id), settings)
 
 

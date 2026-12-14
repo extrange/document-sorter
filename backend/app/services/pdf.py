@@ -177,6 +177,29 @@ def write_oriented_pdf(
         source_doc.close()
 
 
+def write_rotated_pdf(
+    source: Path,
+    target: Path,
+    page_rotations: dict[int, int],
+) -> None:
+    """Copy *source* to *target*, adding the manual clockwise rotations."""
+    source_doc = open_pdf(source)
+    output = fitz.open()
+    try:
+        output.insert_pdf(source_doc)
+        for index, page in enumerate(output):
+            rotation = int(page_rotations.get(index + 1, 0)) % 360
+            if rotation in {90, 180, 270}:
+                page.set_rotation((page.rotation + rotation) % 360)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f"{target.stem}.tmp{target.suffix}")
+        output.save(temp, garbage=3, deflate=True)
+        temp.replace(target)
+    finally:
+        output.close()
+        source_doc.close()
+
+
 def _metadata_for(document: fitz.Document) -> dict[str, str]:
     current = document.metadata or {}
     keys = (
@@ -212,20 +235,60 @@ def _fit_font_size(text: str, fontname: str, box_width: float, box_height: float
     return max(1.0, min(height_size, width_size, 48.0))
 
 
+def _insert_page_text(page: fitz.Page, page_data: dict) -> tuple[int, int]:
+    """Insert invisible OCR lines into one page using pixel-space boxes."""
+    rect = page.rect
+    image_width = float(page_data.get("image_width") or 1)
+    image_height = float(page_data.get("image_height") or 1)
+    scale_x = rect.width / image_width
+    scale_y = rect.height / image_height
+
+    inserted = 0
+    skipped = 0
+    for line in page_data.get("lines", []):
+        text = str(line.get("text") or "").strip()
+        box = line.get("box")
+        if not text or not isinstance(box, list) or len(box) != 4:
+            skipped += 1
+            continue
+        try:
+            x0, y0, x1, y1 = (float(value) for value in box)
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        x0_pt = max(0.0, min(rect.width, x0 * scale_x))
+        x1_pt = max(0.0, min(rect.width, x1 * scale_x))
+        y0_pt = max(0.0, min(rect.height, y0 * scale_y))
+        y1_pt = max(0.0, min(rect.height, y1 * scale_y))
+        box_width = max(0.5, x1_pt - x0_pt)
+        box_height = max(0.5, y1_pt - y0_pt)
+        fontname = "china-s" if _needs_cjk_font(text) else "helv"
+        fontsize = _fit_font_size(text, fontname, box_width, box_height)
+        baseline = min(rect.height - 0.5, y1_pt - fontsize * 0.12)
+        try:
+            page.insert_text(
+                fitz.Point(x0_pt, baseline),
+                text,
+                fontname=fontname,
+                fontsize=fontsize,
+                color=(0, 0, 0),
+                render_mode=3,
+                overlay=True,
+            )
+            inserted += 1
+        except Exception:
+            skipped += 1
+    return inserted, skipped
+
+
 def add_text_layer(
     stripped_path: Path,
     output_path: Path,
     pages_data: list[dict],
     *,
     title: str,
-    page_rotations: dict[int, int] | None = None,
 ) -> dict[str, int]:
-    """Add invisible OCR text to a stripped PDF using pixel-space line boxes.
-
-    ``page_rotations`` maps 1-based page numbers to an extra clockwise
-    rotation, applied after the text is placed so the invisible layer follows
-    the page content.
-    """
+    """Add invisible OCR text to a stripped PDF using pixel-space line boxes."""
     document = open_pdf(stripped_path)
     if len(pages_data) != document.page_count:
         document.close()
@@ -236,49 +299,9 @@ def add_text_layer(
     try:
         for index, page_data in enumerate(pages_data):
             page = document.load_page(index)
-            rect = page.rect
-            image_width = float(page_data.get("image_width") or 1)
-            image_height = float(page_data.get("image_height") or 1)
-            scale_x = rect.width / image_width
-            scale_y = rect.height / image_height
-
-            for line in page_data.get("lines", []):
-                text = str(line.get("text") or "").strip()
-                box = line.get("box")
-                if not text or not isinstance(box, list) or len(box) != 4:
-                    skipped += 1
-                    continue
-                try:
-                    x0, y0, x1, y1 = (float(value) for value in box)
-                except (TypeError, ValueError):
-                    skipped += 1
-                    continue
-                x0_pt = max(0.0, min(rect.width, x0 * scale_x))
-                x1_pt = max(0.0, min(rect.width, x1 * scale_x))
-                y0_pt = max(0.0, min(rect.height, y0 * scale_y))
-                y1_pt = max(0.0, min(rect.height, y1 * scale_y))
-                box_width = max(0.5, x1_pt - x0_pt)
-                box_height = max(0.5, y1_pt - y0_pt)
-                fontname = "china-s" if _needs_cjk_font(text) else "helv"
-                fontsize = _fit_font_size(text, fontname, box_width, box_height)
-                baseline = min(rect.height - 0.5, y1_pt - fontsize * 0.12)
-                try:
-                    page.insert_text(
-                        fitz.Point(x0_pt, baseline),
-                        text,
-                        fontname=fontname,
-                        fontsize=fontsize,
-                        color=(0, 0, 0),
-                        render_mode=3,
-                        overlay=True,
-                    )
-                    inserted += 1
-                except Exception:
-                    skipped += 1
-
-            rotation = int((page_rotations or {}).get(index + 1, 0)) % 360
-            if rotation in {90, 180, 270}:
-                page.set_rotation((page.rotation + rotation) % 360)
+            page_inserted, page_skipped = _insert_page_text(page, page_data)
+            inserted += page_inserted
+            skipped += page_skipped
 
         metadata = _metadata_for(document)
         metadata.update(
@@ -297,6 +320,53 @@ def add_text_layer(
         document.close()
 
     return {"inserted": inserted, "skipped": skipped}
+
+
+def replace_page_with_text_layer(
+    ocr_path: Path,
+    base_path: Path,
+    page_number: int,
+    page_data: dict,
+    *,
+    rotation: int = 0,
+) -> None:
+    """Replace one page of *ocr_path* with a fresh rotated searchable page."""
+    if page_number < 1:
+        raise PdfError(f"Page {page_number} is outside the document.")
+    index = page_number - 1
+    temp_path = ocr_path.with_name(f"{ocr_path.stem}.page{page_number}.tmp.pdf")
+    try:
+        base_document = open_pdf(base_path)
+        page_document = fitz.open()
+        try:
+            if page_number > base_document.page_count:
+                raise PdfError(f"Page {page_number} is outside the document.")
+            page_document.insert_pdf(base_document, from_page=index, to_page=index)
+            page = page_document.load_page(0)
+            rotation = rotation % 360
+            if rotation in {90, 180, 270}:
+                page.set_rotation((page.rotation + rotation) % 360)
+            _insert_page_text(page, page_data)
+            page_document.save(temp_path, garbage=3, deflate=True)
+        finally:
+            page_document.close()
+            base_document.close()
+
+        document = open_pdf(ocr_path)
+        replacement = open_pdf(temp_path)
+        try:
+            if page_number > document.page_count:
+                raise PdfError(f"Page {page_number} is outside the document.")
+            document.delete_page(index)
+            document.insert_pdf(replacement, from_page=0, to_page=0, start_at=index)
+            temp = ocr_path.with_name(f"{ocr_path.stem}.tmp{ocr_path.suffix}")
+            document.save(temp, garbage=3, deflate=True)
+            temp.replace(ocr_path)
+        finally:
+            replacement.close()
+            document.close()
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def apply_page_rotations(

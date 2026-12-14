@@ -52,8 +52,10 @@ export function useDocument(id: string | undefined) {
     enabled: Boolean(id),
     staleTime: 0,
     refetchInterval: (query) => {
-      const status = query.state.data?.ocr.status;
-      return status === "queued" || status === "running" ? 1_000 : false;
+      const data = query.state.data;
+      if (!data) return false;
+      if (data.ocr.status === "queued" || data.ocr.status === "running") return 1_000;
+      return data.page_ocr?.pending_pages.length ? 1_000 : false;
     },
   });
 }
@@ -72,9 +74,8 @@ function useDocumentMutation<TVariables>(
 }
 
 export function useStartOcr() {
-  return useDocumentMutation(
-    ({ id, force, autoRotate }: { id: string; force: boolean; autoRotate: boolean }) =>
-      api.startOcr(id, force, autoRotate),
+  return useDocumentMutation(({ id, force }: { id: string; force: boolean }) =>
+    api.startOcr(id, force),
   );
 }
 
@@ -86,6 +87,12 @@ export function useSetPageRotation() {
   return useDocumentMutation(
     ({ id, page, rotation }: { id: string; page: number; rotation: number }) =>
       api.setPageRotation(id, page, rotation),
+  );
+}
+
+export function useRetryPageOcr() {
+  return useDocumentMutation(({ id, page }: { id: string; page: number }) =>
+    api.retryPageOcr(id, page),
   );
 }
 

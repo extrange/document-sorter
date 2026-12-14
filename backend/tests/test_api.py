@@ -24,6 +24,20 @@ def _wait_for_ocr(client: TestClient, document_id: str, timeout: float = 20.0) -
     raise AssertionError("OCR did not finish in time")
 
 
+def _wait_for_page_ocr(client: TestClient, document_id: str, timeout: float = 20.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/documents/{document_id}")
+        assert response.status_code == 200
+        payload = response.json()
+        page_ocr = payload["page_ocr"]
+        if not page_ocr["pending_pages"]:
+            assert not page_ocr["errors"], page_ocr
+            return payload
+        time.sleep(0.05)
+    raise AssertionError("Page OCR did not finish in time")
+
+
 def test_upload_ocr_split_and_export(settings, sample_pdf: Path) -> None:
     app = create_app(settings)
     with TestClient(app) as client:
@@ -39,7 +53,7 @@ def test_upload_ocr_split_and_export(settings, sample_pdf: Path) -> None:
         assert document["validation"]["unassigned_pages"] == [1, 2, 3]
         assert not document["validation"]["can_export"]
         assert document["ocr"]["device"] == "cpu"
-        assert document["ocr"]["auto_rotate"] is False
+        assert document["page_ocr"] == {"pending_pages": [], "errors": {}}
 
         response = client.post(f"/api/documents/{document_id}/ocr", json={"force": False})
         assert response.status_code == 202, response.text
@@ -82,38 +96,6 @@ def test_upload_ocr_split_and_export(settings, sample_pdf: Path) -> None:
         assert "documents:" in yaml_response.text
 
 
-def test_auto_rotate_setting_is_persisted(settings, sample_pdf: Path) -> None:
-    app = create_app(settings)
-    with TestClient(app) as client:
-        response = client.post(
-            "/api/documents",
-            files={"file": ("sample.pdf", sample_pdf.read_bytes(), "application/pdf")},
-        )
-        document_id = response.json()["id"]
-
-        response = client.post(
-            f"/api/documents/{document_id}/ocr",
-            json={"force": False, "auto_rotate": True},
-        )
-        assert response.status_code == 202, response.text
-        assert response.json()["ocr"]["auto_rotate"] is True
-
-        document = _wait_for_ocr(client, document_id)
-        assert document["ocr"]["status"] == "done", document
-        assert document["ocr"]["auto_rotate"] is True
-
-        response = client.post(
-            f"/api/documents/{document_id}/ocr",
-            json={"force": True, "auto_rotate": False},
-        )
-        assert response.status_code == 202, response.text
-        assert response.json()["ocr"]["auto_rotate"] is False
-
-        document = _wait_for_ocr(client, document_id)
-        assert document["ocr"]["status"] == "done", document
-        assert document["ocr"]["auto_rotate"] is False
-
-
 def test_manual_page_rotation(settings, sample_pdf: Path) -> None:
     app = create_app(settings)
     with TestClient(app) as client:
@@ -131,6 +113,7 @@ def test_manual_page_rotation(settings, sample_pdf: Path) -> None:
         )
         assert response.status_code == 200, response.text
         assert response.json()["page_rotations"] == {"2": 90}
+        _wait_for_page_ocr(client, document_id)
 
         preview = client.get(f"/api/documents/{document_id}/pages/2/preview")
         assert preview.status_code == 200
@@ -143,6 +126,7 @@ def test_manual_page_rotation(settings, sample_pdf: Path) -> None:
         rotated = fitz.open(rotated_path)
         try:
             assert [page.rotation for page in rotated] == [0, 90, 0]
+            assert "Mock OCR text for page 2" in rotated[1].get_text()
         finally:
             rotated.close()
 
@@ -158,6 +142,7 @@ def test_manual_page_rotation(settings, sample_pdf: Path) -> None:
         )
         assert response.status_code == 200, response.text
         assert response.json()["page_rotations"] == {}
+        _wait_for_page_ocr(client, document_id)
 
         response = client.get(f"/api/documents/{document_id}/files/ocr.pdf")
         rotated_path.write_bytes(response.content)
@@ -166,6 +151,10 @@ def test_manual_page_rotation(settings, sample_pdf: Path) -> None:
             assert [page.rotation for page in rotated] == [0, 0, 0]
         finally:
             rotated.close()
+
+        response = client.post(f"/api/documents/{document_id}/pages/2/ocr")
+        assert response.status_code == 200, response.text
+        _wait_for_page_ocr(client, document_id)
 
 
 def test_exclusions_and_duplicate_validation(settings, sample_pdf: Path) -> None:

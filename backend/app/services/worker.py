@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+from dataclasses import dataclass
 from typing import Any
 
 from ..config import Settings
@@ -13,16 +14,22 @@ from .ocr_engine import (
     build_engine,
     build_orientation_detector,
 )
-from .ocr_pipeline import run_ocr_job
+from .ocr_pipeline import run_ocr_job, run_page_ocr
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class OcrTask:
+    document_id: str
+    page_number: int | None = None
 
 
 class OcrWorker:
     def __init__(self, database: Database, settings: Settings) -> None:
         self.database = database
         self.settings = settings
-        self._queue: queue.Queue[str | None] = queue.Queue()
+        self._queue: queue.Queue[OcrTask | None] = queue.Queue()
         self._thread = threading.Thread(target=self._loop, name="ocr-worker", daemon=True)
         self._engine: OcrEngine | None = None
         self._orientation_detector: OrientationDetector | None = None
@@ -33,15 +40,21 @@ class OcrWorker:
             return
         self._started = True
         pending = self.database.requeue_interrupted()
+        stale_pages = self.database.stale_page_tasks()
         self._thread.start()
         for document_id in pending:
-            self._queue.put(document_id)
+            self._queue.put(OcrTask(document_id))
+        for document_id, page_number in stale_pages:
+            self._queue.put(OcrTask(document_id, page_number))
 
     def stop(self) -> None:
         self._queue.put(None)
 
     def enqueue(self, document_id: str) -> None:
-        self._queue.put(document_id)
+        self._queue.put(OcrTask(document_id))
+
+    def enqueue_page(self, document_id: str, page_number: int) -> None:
+        self._queue.put(OcrTask(document_id, page_number))
 
     def _get_engine(self) -> OcrEngine:
         if self._engine is None:
@@ -56,29 +69,52 @@ class OcrWorker:
     def _loop(self) -> None:
         logger.info("OCR worker started")
         while True:
-            document_id = self._queue.get()
-            if document_id is None:
+            task = self._queue.get()
+            if task is None:
                 break
-            try:
-                if not self.database.claim_ocr(document_id):
-                    continue
-                self.database.update(document_id, ocr_message="Loading OCR engine")
-                run_ocr_job(
-                    database=self.database,
-                    settings=self.settings,
-                    document_id=document_id,
-                    engine=self._get_engine(),
-                    orientation_detector=self._get_orientation_detector(),
-                )
-            except Exception as exc:  # pragma: no cover - defensive
-                logger.exception("Unhandled OCR worker error for %s", document_id)
-                self.database.update(
-                    document_id,
-                    ocr_status="failed",
-                    ocr_error=str(exc),
-                    ocr_message="OCR failed",
-                )
+            if task.page_number is not None:
+                self._repair_page(task.document_id, task.page_number)
+            else:
+                self._run_document(task.document_id)
         logger.info("OCR worker stopped")
+
+    def _run_document(self, document_id: str) -> None:
+        try:
+            if not self.database.claim_ocr(document_id):
+                return
+            self.database.update(document_id, ocr_message="Loading OCR engine")
+            run_ocr_job(
+                database=self.database,
+                settings=self.settings,
+                document_id=document_id,
+                engine=self._get_engine(),
+                orientation_detector=self._get_orientation_detector(),
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.exception("Unhandled OCR worker error for %s", document_id)
+            self.database.update(
+                document_id,
+                ocr_status="failed",
+                ocr_error=str(exc),
+                ocr_message="OCR failed",
+            )
+
+    def _repair_page(self, document_id: str, page_number: int) -> None:
+        try:
+            run_page_ocr(
+                database=self.database,
+                settings=self.settings,
+                document_id=document_id,
+                page_number=page_number,
+                engine=self._get_engine(),
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.exception(
+                "Unhandled page OCR worker error for %s page %s",
+                document_id,
+                page_number,
+            )
+            self.database.fail_page_ocr(document_id, page_number, str(exc))
 
 
 def worker_from_state(state: Any) -> OcrWorker:

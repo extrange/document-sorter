@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, LoaderCircle, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/api/client";
-import { queryKeys, useDocument, useSetPageRotation } from "@/api/hooks";
+import { queryKeys, useDocument, useRetryPageOcr, useSetPageRotation } from "@/api/hooks";
 import type { Segment } from "@/api/types";
 import { DocumentDrawer } from "@/components/split/DocumentDrawer";
 import { DocumentSidebar } from "@/components/split/DocumentSidebar";
@@ -59,6 +59,7 @@ export function SplitPage() {
   const draft = useSplitDraft(query.data);
   const { split, update, flush, replaceFromServer, retry, saveStatus, saveError } = draft;
   const setPageRotation = useSetPageRotation();
+  const retryPageOcr = useRetryPageOcr();
 
   const [view, setView] = useState<SplitView>("source");
   const [filter, setFilter] = useState<SplitFilter>({ kind: "all" });
@@ -300,11 +301,27 @@ export function SplitPage() {
       {
         onSuccess: () => {
           toast.success(rotation ? `Page ${page} rotated` : `Page ${page} reset`, {
-            description: "The preview, OCR PDF, and exports were updated.",
+            description: "Re-reading this page with OCR. The other pages are unchanged.",
           });
         },
         onError: (error) => {
           toast.error("Could not rotate the page", { description: getErrorMessage(error) });
+        },
+      },
+    );
+  };
+
+  const retryPreviewOcr = () => {
+    if (!previewPage) return;
+    const page = previewPage;
+    retryPageOcr.mutate(
+      { id, page },
+      {
+        onSuccess: () => {
+          toast.message(`Refreshing OCR for page ${page}`);
+        },
+        onError: (error) => {
+          toast.error("Could not refresh page OCR", { description: getErrorMessage(error) });
         },
       },
     );
@@ -497,6 +514,7 @@ export function SplitPage() {
               analysis={analysis}
               pageCount={pageCount}
               imageVersion={imageVersion}
+              pageOcr={doc.page_ocr}
               view={view}
               filter={effectiveFilter}
               selectedPages={selectedPages}
@@ -567,8 +585,11 @@ export function SplitPage() {
         imageVersion={imageVersion}
         rotation={previewPage ? (pageRotations?.[String(previewPage)] ?? 0) : 0}
         rotating={setPageRotation.isPending}
+        ocrPending={previewPage ? doc.page_ocr.pending_pages.includes(previewPage) : false}
+        ocrError={previewPage ? (doc.page_ocr.errors[String(previewPage)] ?? null) : null}
         onPageChange={setPreviewPage}
         onRotate={rotatePreviewPage}
+        onRetryOcr={retryPreviewOcr}
         onClose={() => setPreviewPage(null)}
       />
 

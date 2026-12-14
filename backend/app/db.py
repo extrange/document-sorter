@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS documents (
     ocr_cancel_requested INTEGER NOT NULL DEFAULT 0,
     ocr_auto_rotate INTEGER NOT NULL DEFAULT 0,
     page_rotations_json TEXT NOT NULL DEFAULT '{}',
+    ocr_stale_pages_json TEXT NOT NULL DEFAULT '[]',
+    ocr_page_errors_json TEXT NOT NULL DEFAULT '{}',
     split_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -44,6 +46,8 @@ _MUTABLE_COLUMNS = {
     "ocr_cancel_requested",
     "ocr_auto_rotate",
     "page_rotations_json",
+    "ocr_stale_pages_json",
+    "ocr_page_errors_json",
     "split_json",
     "updated_at",
 }
@@ -51,6 +55,43 @@ _MUTABLE_COLUMNS = {
 
 def utc_now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def parse_stale_pages(raw: str | None) -> list[int]:
+    """Parse the stored list of pages whose OCR text should be refreshed."""
+    try:
+        payload = json.loads(raw or "[]")
+    except (TypeError, json.JSONDecodeError):
+        return []
+    if not isinstance(payload, list):
+        return []
+    pages: set[int] = set()
+    for value in payload:
+        try:
+            page = int(value)
+        except (TypeError, ValueError):
+            continue
+        if page >= 1:
+            pages.add(page)
+    return sorted(pages)
+
+
+def parse_page_errors(raw: str | None) -> dict[int, str]:
+    try:
+        payload = json.loads(raw or "{}")
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    errors: dict[int, str] = {}
+    for key, value in payload.items():
+        try:
+            page = int(key)
+        except (TypeError, ValueError):
+            continue
+        if page >= 1 and isinstance(value, str) and value.strip():
+            errors[page] = value
+    return errors
 
 
 def parse_page_rotations(raw: str | None) -> dict[int, int]:
@@ -107,6 +148,16 @@ class Database:
             if "page_rotations_json" not in columns:
                 conn.execute(
                     "ALTER TABLE documents ADD COLUMN page_rotations_json "
+                    "TEXT NOT NULL DEFAULT '{}'"
+                )
+            if "ocr_stale_pages_json" not in columns:
+                conn.execute(
+                    "ALTER TABLE documents ADD COLUMN ocr_stale_pages_json "
+                    "TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "ocr_page_errors_json" not in columns:
+                conn.execute(
+                    "ALTER TABLE documents ADD COLUMN ocr_page_errors_json "
                     "TEXT NOT NULL DEFAULT '{}'"
                 )
             conn.commit()
@@ -232,12 +283,89 @@ class Database:
             ).fetchone()
         return bool(row and row["ocr_cancel_requested"])
 
+    def stale_page_tasks(self) -> list[tuple[str, int]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT id, ocr_stale_pages_json FROM documents "
+                "WHERE ocr_status = 'done' AND ocr_stale_pages_json != '[]'"
+            ).fetchall()
+        return [
+            (row["id"], page)
+            for row in rows
+            for page in parse_stale_pages(row["ocr_stale_pages_json"])
+        ]
+
+    def _update_page_state(
+        self,
+        document_id: str,
+        *,
+        add: tuple[int, ...] = (),
+        remove: tuple[int, ...] = (),
+        error_page: int | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        with self._write_lock, self.connection() as conn:
+            row = conn.execute(
+                "SELECT ocr_stale_pages_json, ocr_page_errors_json FROM documents WHERE id = ?",
+                (document_id,),
+            ).fetchone()
+            if row is None:
+                return
+            stale = set(parse_stale_pages(row["ocr_stale_pages_json"]))
+            stale.update(add)
+            stale.difference_update(remove)
+            errors = parse_page_errors(row["ocr_page_errors_json"])
+            if error_page is not None:
+                if error_message:
+                    errors[error_page] = error_message
+                else:
+                    errors.pop(error_page, None)
+            conn.execute(
+                "UPDATE documents SET ocr_stale_pages_json = ?, ocr_page_errors_json = ?, "
+                "updated_at = ? WHERE id = ?",
+                (
+                    json.dumps(sorted(stale)),
+                    json.dumps({str(page): message for page, message in errors.items()}),
+                    utc_now(),
+                    document_id,
+                ),
+            )
+            conn.commit()
+
+    def add_stale_page(self, document_id: str, page: int) -> None:
+        self._update_page_state(
+            document_id,
+            add=(page,),
+            error_page=page,
+            error_message=None,
+        )
+
+    def remove_stale_page(self, document_id: str, page: int) -> None:
+        self._update_page_state(
+            document_id,
+            remove=(page,),
+            error_page=page,
+            error_message=None,
+        )
+
+    def fail_page_ocr(self, document_id: str, page: int, message: str) -> None:
+        self._update_page_state(
+            document_id,
+            remove=(page,),
+            error_page=page,
+            error_message=message,
+        )
+
+    def clear_page_error(self, document_id: str, page: int) -> None:
+        self._update_page_state(document_id, error_page=page, error_message=None)
+
     def clear_ocr_artifacts(self, document_id: str) -> None:
         root = self.settings.documents_dir / document_id
         for path in [
             root / "ocr.pdf",
             root / "stripped.pdf",
             root / "oriented.pdf",
+            root / "render.pdf",
             root / "orientation.json",
         ]:
             path.unlink(missing_ok=True)
@@ -262,7 +390,8 @@ class Database:
             ocr_started_at=None,
             ocr_finished_at=None,
             ocr_cancel_requested=0,
-            ocr_auto_rotate=0,
+            ocr_stale_pages_json="[]",
+            ocr_page_errors_json="{}",
         )
 
     def document_dir(self, document_id: str) -> Path:

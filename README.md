@@ -12,14 +12,14 @@ It has a React frontend, a FastAPI backend, and a reproducible
    separate start step.
 2. **Strip** the existing text layer and re-OCR every page with
    **PP-OCRv6 medium** (detection + recognition, CPU by default; GPU optional).
-   Optionally **auto-reorient** sideways or upside-down pages before OCR with the
-   PP-LCNet page-orientation classifier.
+   Every run **auto-reorients** sideways or upside-down pages before OCR with
+   the PP-LCNet page-orientation classifier.
 3. **Apply an invisible, searchable text layer** and download the processed PDF.
 4. **Split** the PDF into subdocuments with a visual page workspace. Pages can be
    assigned, moved, excluded, or split at page boundaries. Coverage gaps,
    duplicates, and conflicts are highlighted. The page preview can also rotate
-   an individual page in 90° steps; the OCR PDF and every export pick up that
-   rotation.
+   an individual page in 90° steps. Rotating a page re-runs OCR for that page
+   only and updates its searchable layer, the OCR PDF, and every export.
 5. **Import or export YAML** describing the split. Imported splits remain fully
    editable.
 6. **Review** coverage and download a ZIP containing the subdocument PDFs plus a
@@ -222,6 +222,7 @@ data/documents/<id>/source.pdf
 data/documents/<id>/stripped.pdf
 data/documents/<id>/oriented.pdf       # only when auto-reorient changed pages
 data/documents/<id>/orientation.json   # per-page detected angles and confidence
+data/documents/<id>/render.pdf         # oriented copy plus manual page rotations
 data/documents/<id>/ocr.pdf
 data/documents/<id>/ocr_pages/*.json   # resumable OCR cache
 data/documents/<id>/thumbnails/
@@ -253,12 +254,16 @@ All settings can be overridden with environment variables prefixed
 
 - Splits are at page boundaries only. A subdocument cannot start halfway down a
   page.
-- Auto-reorient is opt-in per OCR run and conservative: the PP-LCNet classifier
-  only corrects 90°/180°/270° turns, and low-confidence pages are left as
-  scanned. It does not deskew slightly crooked scans. Missed pages can be
-  corrected manually from the splitter preview.
+- Auto-reorient always runs and is conservative: the PP-LCNet classifier only
+  corrects 90°/180°/270° turns, and low-confidence pages are left as scanned.
+  It does not deskew slightly crooked scans. Missed pages can be corrected
+  manually from the splitter preview.
 - Manual page rotations are stored per document and applied relative to the
-  base orientation, so re-running OCR does not double-rotate them.
+  base orientation. Rotating a page triggers a single-page OCR refresh; a full
+  OCR re-run also applies manual rotations before recognition, so they do not
+  double-rotate.
+- Page OCR repairs survive a backend restart; pending pages are requeued when
+  the worker starts.
 - OCR is optimized for scanned pages; the source PDF is always kept intact.
 - The runtime is pinned to PaddlePaddle 3.2.2: 3.3.x has a oneDNN/PIR
   regression that crashes PP-OCRv6 inference on CPU. The optional GPU build uses

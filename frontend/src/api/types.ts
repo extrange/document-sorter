@@ -15,7 +15,6 @@ export interface OcrInfo {
   error: string | null;
   engine: string;
   device: string;
-  auto_rotate: boolean;
   started_at: string | null;
   finished_at: string | null;
   cancel_requested: boolean;
@@ -64,10 +63,16 @@ export interface ValidationInfo {
   issues: string[];
 }
 
+export interface PageOcrInfo {
+  pending_pages: number[];
+  errors: Record<string, string>;
+}
+
 export interface DocumentDetail extends DocumentSummary {
   split: SplitState;
   validation: ValidationInfo;
   page_rotations: Record<string, number>;
+  page_ocr: PageOcrInfo;
   source_available: boolean;
   ocr_pdf_available: boolean;
 }

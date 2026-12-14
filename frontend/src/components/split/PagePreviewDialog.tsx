@@ -21,8 +21,11 @@ interface PagePreviewDialogProps {
   imageVersion: string;
   rotation: number;
   rotating?: boolean;
+  ocrPending?: boolean;
+  ocrError?: string | null;
   onPageChange: (page: number) => void;
   onRotate: (rotation: number) => void;
+  onRetryOcr?: () => void;
   onClose: () => void;
 }
 
@@ -34,8 +37,11 @@ export function PagePreviewDialog({
   imageVersion,
   rotation,
   rotating = false,
+  ocrPending = false,
+  ocrError = null,
   onPageChange,
   onRotate,
+  onRetryOcr,
   onClose,
 }: PagePreviewDialogProps) {
   const open = page != null;
@@ -103,7 +109,10 @@ export function PagePreviewDialog({
             imageVersion={imageVersion}
             rotation={rotation}
             rotating={rotating}
+            ocrPending={ocrPending}
+            ocrError={ocrError}
             onRotate={onRotate}
+            onRetryOcr={onRetryOcr}
           />
         ) : null}
       </div>
@@ -117,14 +126,20 @@ function PreviewImage({
   imageVersion,
   rotation,
   rotating,
+  ocrPending,
+  ocrError,
   onRotate,
+  onRetryOcr,
 }: {
   documentId: string;
   page: number;
   imageVersion: string;
   rotation: number;
   rotating: boolean;
+  ocrPending: boolean;
+  ocrError: string | null;
   onRotate: (rotation: number) => void;
+  onRetryOcr?: () => void;
 }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -135,9 +150,9 @@ function PreviewImage({
         <button
           type="button"
           onClick={() => onRotate((rotation + 270) % 360)}
-          disabled={rotating}
+          disabled={rotating || ocrPending}
           aria-label="Rotate page left 90 degrees"
-          title="Rotate left 90°"
+          title={ocrPending ? "Wait for OCR to finish" : "Rotate left 90°"}
           className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
         >
           <RotateCcw className="size-4" />
@@ -148,9 +163,9 @@ function PreviewImage({
         <button
           type="button"
           onClick={() => onRotate((rotation + 90) % 360)}
-          disabled={rotating}
+          disabled={rotating || ocrPending}
           aria-label="Rotate page right 90 degrees"
-          title="Rotate right 90°"
+          title={ocrPending ? "Wait for OCR to finish" : "Rotate right 90°"}
           className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
         >
           <RotateCw className="size-4" />
@@ -158,14 +173,36 @@ function PreviewImage({
         <button
           type="button"
           onClick={() => onRotate(0)}
-          disabled={rotating || rotation === 0}
+          disabled={rotating || ocrPending || rotation === 0}
           aria-label="Reset page rotation"
-          title="Reset rotation"
+          title={ocrPending ? "Wait for OCR to finish" : "Reset rotation"}
           className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Undo2 className="size-4" />
         </button>
       </div>
+
+      {ocrPending ? (
+        <div className="absolute bottom-2 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#b7d2df] bg-[#f1f7fa]/95 px-3 py-1.5 text-[10.5px] font-medium text-info shadow-card backdrop-blur-[2px]">
+          <LoaderCircle className="size-3.5 animate-spin" />
+          Updating OCR for this page…
+        </div>
+      ) : null}
+      {ocrError && !ocrPending ? (
+        <div className="absolute bottom-2 left-1/2 z-10 flex max-w-[min(92%,32rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-lg border border-[#efb8b2] bg-[#fdf4f2]/95 px-3 py-1.5 text-[10.5px] font-medium text-danger shadow-card backdrop-blur-[2px]">
+          <FileWarning className="size-3.5 shrink-0" />
+          <span>OCR update failed.</span>
+          {onRetryOcr ? (
+            <button
+              type="button"
+              onClick={onRetryOcr}
+              className="rounded border border-[#e8b6b0] bg-surface px-1.5 py-0.5 text-[10px] font-semibold text-danger transition-colors hover:bg-danger-soft"
+            >
+              Retry OCR
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {!loaded && !failed ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-ink-faint">

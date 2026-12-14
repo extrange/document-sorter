@@ -5,23 +5,13 @@ import { FileText, LoaderCircle, Upload, UploadCloud, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, getErrorMessage, uploadDocument } from "@/api/client";
 import { queryKeys } from "@/api/hooks";
-import { AutoRotateToggle } from "@/components/library/AutoRotateToggle";
 import { Button } from "@/components/ui/Button";
 import { cn, formatBytes } from "@/lib/utils";
 
 const MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
-const AUTO_ROTATE_KEY = "document-sorter.auto-reorient";
 
 function isPdf(file: File): boolean {
   return file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-}
-
-function savedAutoRotate(): boolean {
-  try {
-    return window.localStorage.getItem(AUTO_ROTATE_KEY) === "1";
-  } catch {
-    return false;
-  }
 }
 
 export function UploadDropzone() {
@@ -36,16 +26,6 @@ export function UploadDropzone() {
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [autoRotate, setAutoRotate] = useState(savedAutoRotate);
-
-  const updateAutoRotate = (checked: boolean) => {
-    setAutoRotate(checked);
-    try {
-      window.localStorage.setItem(AUTO_ROTATE_KEY, checked ? "1" : "0");
-    } catch {
-      // Private browsing or a blocked storage backend: keep the in-memory value.
-    }
-  };
 
   const beginUpload = async (candidate: File | undefined) => {
     if (!candidate || uploading) return;
@@ -75,7 +55,7 @@ export function UploadDropzone() {
 
       let ocrStarted = true;
       try {
-        const started = await api.startOcr(document.id, false, autoRotate);
+        const started = await api.startOcr(document.id, false);
         queryClient.setQueryData(queryKeys.detail(document.id), started);
       } catch (startError) {
         ocrStarted = false;
@@ -89,7 +69,7 @@ export function UploadDropzone() {
           ocrStarted ? "OCR is starting now." : "The OCR page will retry automatically."
         }`,
       });
-      navigate(`/documents/${document.id}/ocr`, { state: { autoRotate } });
+      navigate(`/documents/${document.id}/ocr`);
     } catch (uploadError) {
       if (uploadError instanceof DOMException && uploadError.name === "AbortError") {
         toast.message("Upload cancelled");
@@ -243,15 +223,11 @@ export function UploadDropzone() {
             </div>
           </div>
           <div className="border-t border-line-soft bg-[#f6f2e7] px-5 py-2.5 text-[11px] text-ink-soft">
-            OCR starts automatically as soon as the upload finishes. Your file is stored only on
-            this machine.
+            OCR starts automatically as soon as the upload finishes, and sideways pages are
+            auto-oriented before reading. Your file is stored only on this machine.
           </div>
         </div>
       )}
-
-      <div className="mt-3">
-        <AutoRotateToggle checked={autoRotate} onChange={updateAutoRotate} disabled={uploading} />
-      </div>
 
       {error ? (
         <p className="mt-2.5 text-[12px] font-medium text-danger" role="alert">

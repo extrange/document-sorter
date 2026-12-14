@@ -3,11 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..config import Settings
-from ..db import parse_page_rotations
+from ..db import parse_page_errors, parse_page_rotations, parse_stale_pages
 from ..schemas import (
     DocumentDetail,
     DocumentSummary,
     OcrInfo,
+    PageOcrInfo,
     SplitState,
     ValidationInfo,
 )
@@ -35,7 +36,6 @@ def ocr_info(row, settings: Settings) -> OcrInfo:
         error=row["ocr_error"],
         engine=engine_label(settings),
         device=settings.ocr_device,
-        auto_rotate=bool(row["ocr_auto_rotate"]),
         started_at=row["ocr_started_at"],
         finished_at=row["ocr_finished_at"],
         cancel_requested=bool(row["ocr_cancel_requested"]),
@@ -78,6 +78,13 @@ def document_detail(
         split=split,
         validation=validation_for_split(split, page_count),
         page_rotations={str(page): rotation for page, rotation in rotations.items()},
+        page_ocr=PageOcrInfo(
+            pending_pages=parse_stale_pages(row["ocr_stale_pages_json"]),
+            errors={
+                str(page): message
+                for page, message in parse_page_errors(row["ocr_page_errors_json"]).items()
+            },
+        ),
         source_available=source.exists(),
         ocr_pdf_available=ocr_pdf.exists(),
     )

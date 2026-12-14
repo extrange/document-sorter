@@ -54,7 +54,6 @@ class OcrInfo(BaseModel):
     error: str | None = None
     engine: str
     device: str
-    auto_rotate: bool = False
     started_at: str | None = None
     finished_at: str | None = None
     cancel_requested: bool = False
@@ -72,10 +71,16 @@ class DocumentSummary(BaseModel):
     ocr: OcrInfo
 
 
+class PageOcrInfo(BaseModel):
+    pending_pages: list[int] = Field(default_factory=list)
+    errors: dict[str, str] = Field(default_factory=dict)
+
+
 class DocumentDetail(DocumentSummary):
     split: SplitState
     validation: ValidationInfo
     page_rotations: dict[str, int] = Field(default_factory=dict)
+    page_ocr: PageOcrInfo = Field(default_factory=PageOcrInfo)
     source_available: bool = True
     ocr_pdf_available: bool = False
 
@@ -91,7 +96,6 @@ class SplitImportResponse(BaseModel):
 
 class OcrStartRequest(BaseModel):
     force: bool = False
-    auto_rotate: bool = False
 
 
 class PageRotationUpdate(BaseModel):

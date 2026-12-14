@@ -1,6 +1,15 @@
 import { useMemo, type MouseEvent, type ReactNode } from "react";
-import { Ban, CircleDashed, Copy, Expand, Scissors, TriangleAlert, Undo2 } from "lucide-react";
-import type { Segment } from "@/api/types";
+import {
+  Ban,
+  CircleDashed,
+  Copy,
+  Expand,
+  LoaderCircle,
+  Scissors,
+  TriangleAlert,
+  Undo2,
+} from "lucide-react";
+import type { PageOcrInfo, Segment } from "@/api/types";
 import type { SplitFilter, SplitView } from "@/components/split/types";
 import { Thumbnail } from "@/components/ui/Thumbnail";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -14,6 +23,7 @@ interface PageGridProps {
   analysis: SplitAnalysis;
   pageCount: number;
   imageVersion: string;
+  pageOcr: PageOcrInfo;
   view: SplitView;
   filter: SplitFilter;
   selectedPages: Set<number>;
@@ -33,6 +43,7 @@ export function PageGrid({
   analysis,
   pageCount,
   imageVersion,
+  pageOcr,
   view,
   filter,
   selectedPages,
@@ -59,6 +70,8 @@ export function PageGrid({
     const conflict = analysis.conflictSet.has(page);
     const selected = selectedPages.has(page);
     const isActive = activePage === page;
+    const pageOcrPending = pageOcr.pending_pages.includes(page);
+    const pageOcrError = pageOcr.errors[String(page)];
 
     const splitOwner = explicitOwner ?? (owners.length === 1 ? owners[0] : null);
     const splitPages = splitOwner?.pages ?? [];
@@ -165,6 +178,21 @@ export function PageGrid({
                 </StatusChip>
               ) : null}
             </div>
+
+            {pageOcrPending ? (
+              <span className="pointer-events-none absolute bottom-2 right-1.5 inline-flex items-center gap-1 rounded-[3px] border border-[#b7d2df] bg-[#f1f7fa]/95 px-1.5 py-0.5 text-[8px] font-semibold text-info shadow-sm backdrop-blur-[1px]">
+                <LoaderCircle className="size-2.5 animate-spin" />
+                OCR
+              </span>
+            ) : pageOcrError ? (
+              <span
+                title={pageOcrError}
+                className="pointer-events-none absolute bottom-2 right-1.5 inline-flex items-center gap-1 rounded-[3px] border border-[#efb8b2] bg-[#fdf4f2]/95 px-1.5 py-0.5 text-[8px] font-semibold text-danger shadow-sm backdrop-blur-[1px]"
+              >
+                <TriangleAlert className="size-2.5" />
+                OCR
+              </span>
+            ) : null}
 
             <span
               className="absolute inset-x-0 bottom-0 h-[3px]"
