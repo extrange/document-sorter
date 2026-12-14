@@ -38,12 +38,12 @@ def _wait_for_page_ocr(client: TestClient, document_id: str, timeout: float = 20
     raise AssertionError("Page OCR did not finish in time")
 
 
-def test_upload_ocr_split_and_export(settings, sample_pdf: Path) -> None:
+def test_upload_ocr_split_and_export(settings, scanned_pdf: Path) -> None:
     app = create_app(settings)
     with TestClient(app) as client:
         response = client.post(
             "/api/documents",
-            files={"file": ("sample.pdf", sample_pdf.read_bytes(), "application/pdf")},
+            files={"file": ("sample.pdf", scanned_pdf.read_bytes(), "application/pdf")},
         )
         assert response.status_code == 201, response.text
         document = response.json()
@@ -96,12 +96,49 @@ def test_upload_ocr_split_and_export(settings, sample_pdf: Path) -> None:
         assert "documents:" in yaml_response.text
 
 
-def test_manual_page_rotation(settings, sample_pdf: Path) -> None:
+def test_document_with_existing_text_skips_ocr(settings, sample_pdf: Path) -> None:
     app = create_app(settings)
     with TestClient(app) as client:
         response = client.post(
             "/api/documents",
             files={"file": ("sample.pdf", sample_pdf.read_bytes(), "application/pdf")},
+        )
+        assert response.status_code == 201, response.text
+        document_id = response.json()["id"]
+
+        response = client.post(f"/api/documents/{document_id}/ocr", json={"force": False})
+        assert response.status_code == 202, response.text
+
+        document = _wait_for_ocr(client, document_id)
+        assert document["ocr"]["status"] == "done"
+        assert document["ocr"]["pages_done"] == 0
+        assert document["ocr"]["pages_to_ocr"] == 0
+        assert document["ocr"]["pages_skipped"] == 3
+        assert document["ocr"]["progress"] == 1.0
+        assert "already had text" in document["ocr"]["message"]
+
+        response = client.get(f"/api/documents/{document_id}/pages/1/text")
+        assert response.status_code == 200, response.text
+        page_text = response.json()
+        assert page_text["skipped"] is True
+        assert page_text["lines"] == []
+
+        response = client.get(f"/api/documents/{document_id}/files/ocr.pdf")
+        assert response.status_code == 200
+        ocr_path = Path(settings.data_dir) / "skipped-ocr.pdf"
+        ocr_path.write_bytes(response.content)
+        text = "\n".join(extract_text_by_page(ocr_path))
+        assert "Invoice page 1" in text
+        assert "Invoice page 3" in text
+        assert "Mock OCR text" not in text
+
+
+def test_manual_page_rotation(settings, scanned_pdf: Path) -> None:
+    app = create_app(settings)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/documents",
+            files={"file": ("sample.pdf", scanned_pdf.read_bytes(), "application/pdf")},
         )
         document_id = response.json()["id"]
         client.post(f"/api/documents/{document_id}/ocr", json={"force": False})
@@ -157,12 +194,12 @@ def test_manual_page_rotation(settings, sample_pdf: Path) -> None:
         _wait_for_page_ocr(client, document_id)
 
 
-def test_page_text_and_batch_rotation(settings, sample_pdf: Path) -> None:
+def test_page_text_and_batch_rotation(settings, scanned_pdf: Path) -> None:
     app = create_app(settings)
     with TestClient(app) as client:
         response = client.post(
             "/api/documents",
-            files={"file": ("sample.pdf", sample_pdf.read_bytes(), "application/pdf")},
+            files={"file": ("sample.pdf", scanned_pdf.read_bytes(), "application/pdf")},
         )
         document_id = response.json()["id"]
 

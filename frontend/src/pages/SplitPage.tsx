@@ -189,14 +189,10 @@ export function SplitPage() {
 
   const addDocument = () => {
     update((current) => addEmptyDocument(current));
-    toast.message("Subdocument added", {
-      description: "Select pages and use “Assign to” to give it pages.",
-    });
   };
 
   const mergeDocument = (documentId: string) => {
     update((current) => mergeWithNext(current, documentId));
-    toast.message("Subdocuments merged");
   };
 
   const moveDocumentBy = (documentId: string, direction: -1 | 1) => {
@@ -205,33 +201,22 @@ export function SplitPage() {
 
   const splitFirst = (documentId: string) => {
     update((current) => extractFirstPage(current, documentId));
-    toast.message("First page separated", {
-      description: "A new cover document was inserted before the original.",
-    });
   };
 
   const splitAt = (documentId: string, page: number) => {
     update((current) => splitDocumentAt(current, documentId, page));
     clearSelection();
-    toast.message(`Split at page ${page}`, {
-      description: "A new subdocument was inserted after the original.",
-    });
   };
 
   const restorePage = (page: number) => {
     update((current) => restoreExcludedPages(current, [page]));
-    toast.message(`Page ${page} restored`);
   };
 
   const assignSelection = (documentId: string) => {
     const pages = [...selectedPages];
     if (!pages.length) return;
-    const target = documents.find((item) => item.id === documentId);
     update((current) => assignPages(current, pages, documentId));
     clearSelection();
-    toast.success(
-      `${pages.length} ${pluralize(pages.length, "page")} assigned${target ? ` to ${target.title}` : ""}`,
-    );
   };
 
   const moveSelectionToNew = () => {
@@ -239,7 +224,6 @@ export function SplitPage() {
     if (!pages.length) return;
     update((current) => assignPagesToNewDocument(current, pages));
     clearSelection();
-    toast.success(`${pages.length} ${pluralize(pages.length, "page")} moved to a new subdocument`);
   };
 
   const excludeSelection = () => {
@@ -247,7 +231,6 @@ export function SplitPage() {
     if (!pages.length) return;
     update((current) => excludePages(current, pages));
     clearSelection();
-    toast.message(`${pages.length} ${pluralize(pages.length, "page")} excluded from export`);
   };
 
   const unassignSelection = () => {
@@ -255,7 +238,6 @@ export function SplitPage() {
     if (!pages.length) return;
     update((current) => unassignPages(current, pages));
     clearSelection();
-    toast.message(`${pages.length} ${pluralize(pages.length, "page")} unassigned`);
   };
 
   const rotateSelection = (mode: PageRotationMode) => {
@@ -264,12 +246,6 @@ export function SplitPage() {
     rotatePages.mutate(
       { id, pages, mode },
       {
-        onSuccess: () => {
-          const label = `${pages.length} ${pluralize(pages.length, "page")}`;
-          toast.success(mode === "reset" ? `Reset rotation on ${label}` : `${label} rotated`, {
-            description: "Re-reading the affected pages with OCR. Other pages are unchanged.",
-          });
-        },
         onError: (error) => {
           toast.error("Could not rotate the selected pages", {
             description: getErrorMessage(error),
@@ -289,17 +265,11 @@ export function SplitPage() {
 
   const confirmDeleteDocument = () => {
     if (!deleteTarget) return;
-    const pages = deleteTarget.pages.length;
     update((current) => deleteDocument(current, deleteTarget.id));
     if (filter.kind === "document" && filter.documentId === deleteTarget.id) {
       setFilter({ kind: "all" });
     }
     setDeleteTarget(null);
-    toast.message("Subdocument removed", {
-      description: pages
-        ? `${pages} ${pluralize(pages, "page")} are now unassigned. Reassign or exclude them before export.`
-        : "The empty subdocument was removed.",
-    });
   };
 
   const goReview = async () => {
@@ -333,11 +303,6 @@ export function SplitPage() {
     setPageRotation.mutate(
       { id, page, rotation },
       {
-        onSuccess: () => {
-          toast.success(rotation ? `Page ${page} rotated` : `Page ${page} reset`, {
-            description: "Re-reading this page with OCR. The other pages are unchanged.",
-          });
-        },
         onError: (error) => {
           toast.error("Could not rotate the page", { description: getErrorMessage(error) });
         },
@@ -351,9 +316,6 @@ export function SplitPage() {
     retryPageOcr.mutate(
       { id, page },
       {
-        onSuccess: () => {
-          toast.message(`Refreshing OCR for page ${page}`);
-        },
         onError: (error) => {
           toast.error("Could not refresh page OCR", { description: getErrorMessage(error) });
         },
@@ -401,7 +363,7 @@ export function SplitPage() {
           title="Finish OCR before splitting"
           description={
             running
-              ? `OCR is still running (${doc.ocr.pages_done.toLocaleString()} of ${doc.ocr.page_count.toLocaleString()} pages). The page workspace unlocks as soon as the searchable PDF is ready.`
+              ? `OCR is still running (${doc.ocr.pages_done.toLocaleString()} of ${doc.ocr.pages_to_ocr.toLocaleString()} scanned pages). The page workspace unlocks as soon as the searchable PDF is ready.`
               : doc.ocr.status === "failed"
                 ? "The OCR job failed, so there is no searchable PDF to split yet. Retry OCR to continue."
                 : "Splitting uses the searchable OCR PDF. Run OCR on this document first, then come back to shape the subdocuments."

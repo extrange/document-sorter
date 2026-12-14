@@ -6,11 +6,19 @@ export interface HealthInfo {
   device: string;
 }
 
+export type OcrPhase = "preparing" | "orientation" | "ocr" | "finalizing";
+
 export interface OcrInfo {
   status: OcrStatus;
   pages_done: number;
   page_count: number;
+  pages_to_ocr: number;
+  pages_skipped: number;
   progress: number;
+  phase: OcrPhase | null;
+  phase_done: number;
+  phase_total: number;
+  phase_started_at: string | null;
   message: string | null;
   error: string | null;
   engine: string;
@@ -79,6 +87,7 @@ export interface PageTextLine {
 export interface PageText {
   page: number;
   engine: string;
+  skipped: boolean;
   image_width: number;
   image_height: number;
   lines: PageTextLine[];

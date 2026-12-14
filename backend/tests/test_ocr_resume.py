@@ -22,13 +22,13 @@ class FailOnSecondPageEngine:
         return self.mock.process(image_rgb, page_number)
 
 
-def test_resume_after_interrupted_ocr(settings, sample_pdf, tmp_path) -> None:
+def test_resume_after_interrupted_ocr(settings, scanned_pdf, tmp_path) -> None:
     database = Database(settings)
     database.init()
     document_id = "resume-test"
     folder = settings.documents_dir / document_id
     folder.mkdir(parents=True)
-    shutil.copy2(sample_pdf, folder / "source.pdf")
+    shutil.copy2(scanned_pdf, folder / "source.pdf")
     database.create(
         document_id=document_id,
         original_filename="sample.pdf",

@@ -61,6 +61,13 @@ function elapsedSeconds(ocr: OcrInfo, now: number): number | null {
   return null;
 }
 
+function phaseElapsedSeconds(ocr: OcrInfo, now: number): number | null {
+  if (ocr.status !== "running" || !ocr.phase_started_at) return null;
+  const start = Date.parse(ocr.phase_started_at);
+  if (Number.isNaN(start)) return null;
+  return Math.max(0, (now - start) / 1_000);
+}
+
 export function OcrPage() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -116,13 +123,53 @@ export function OcrPage() {
 
   const percent = progressPercent(ocr);
   const elapsed = elapsedSeconds(ocr, now);
+  const phaseElapsed = phaseElapsedSeconds(ocr, now);
+  const orientation = ocr.phase === "orientation";
+  const preparing = ocr.phase === "preparing";
+  const finalizing = ocr.phase === "finalizing";
+  const phaseLabel = orientation
+    ? "Orientation"
+    : preparing
+      ? "Preparing"
+      : finalizing
+        ? "Finishing"
+        : "OCR";
+  const phaseDone = orientation || preparing || finalizing ? ocr.phase_done : ocr.pages_done;
+  const phaseTotal = orientation
+    ? ocr.phase_total
+    : finalizing || preparing
+      ? ocr.phase_total
+      : ocr.pages_to_ocr;
   const currentPage =
-    ocr.status === "running"
-      ? Math.min(ocr.page_count, Math.max(1, ocr.pages_done + 1))
+    ocr.status === "running" && phaseTotal > 0
+      ? Math.min(phaseTotal, Math.max(1, ocr.pages_done + 1))
       : ocr.pages_done;
-  const remaining = Math.max(0, ocr.page_count - ocr.pages_done);
-  const rate = ocr.pages_done > 0 ? (elapsed ?? 0) / ocr.pages_done : 0;
-  const eta = ocr.status === "running" && rate > 0 ? rate * remaining : null;
+  const remaining = Math.max(0, phaseTotal - phaseDone);
+  const rate = phaseDone > 0 ? (phaseElapsed ?? 0) / phaseDone : 0;
+  const eta =
+    ocr.status === "running" && !finalizing && !preparing && rate > 0 ? rate * remaining : null;
+  const skippedSummary =
+    ocr.pages_skipped > 0 ? ` · ${ocr.pages_skipped.toLocaleString()} kept as-is` : "";
+  const phaseSummary =
+    ocr.status === "queued"
+      ? "Waiting for the worker to pick up this job"
+      : preparing
+        ? "Checking the PDF and its existing text"
+        : orientation
+          ? `${phaseDone.toLocaleString()} of ${phaseTotal.toLocaleString()} pages checked${skippedSummary}`
+          : finalizing
+            ? "Writing the searchable text layer into the PDF"
+            : `Scanned page ${currentPage.toLocaleString()} of ${Math.max(phaseTotal, 1).toLocaleString()} · ${ocr.pages_done.toLocaleString()} completed${skippedSummary}`;
+  const etaText =
+    ocr.status === "queued"
+      ? "Waiting"
+      : preparing
+        ? "Preparing"
+        : finalizing
+          ? "Finishing"
+          : eta != null
+            ? `~${formatDuration(eta)}`
+            : "Estimating";
   const canDownload = ocr.can_download && document.ocr_pdf_available;
   const busy = startOcr.isPending || cancelOcr.isPending;
   const device = deviceKind(ocr.device);
@@ -134,10 +181,6 @@ export function OcrPage() {
       { id: document.id, force },
       {
         onSuccess: () => {
-          toast.success(force ? "OCR restarted" : "OCR started", {
-            description:
-              "Pages are checked for orientation first; the job keeps running in the background.",
-          });
           setConfirmRestart(false);
           setConfirmRun(false);
           setAutoStartFailure(null);
@@ -183,8 +226,9 @@ export function OcrPage() {
           </h2>
           <p className="mt-1 max-w-2xl text-[12.5px] leading-5 text-ink-soft">
             PP-OCRv6 medium reads {document.page_count.toLocaleString()}{" "}
-            {pluralize(document.page_count, "page")} on this machine. Sideways or upside-down pages
-            are turned upright in a working copy; the original is untouched.
+            {pluralize(document.page_count, "page")} on this machine. Pages that already contain
+            visible text are kept as-is; sideways or upside-down scans are turned upright in a
+            working copy. The original is untouched.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -229,14 +273,22 @@ export function OcrPage() {
                 {ocr.status === "not_started" && "Ready to OCR"}
                 {ocr.status === "queued" && "Waiting for the OCR worker"}
                 {ocr.status === "running" &&
-                  `Reading page ${currentPage} of ${ocr.page_count.toLocaleString()}`}
+                  (orientation
+                    ? "Checking page orientation"
+                    : preparing
+                      ? "Preparing pages"
+                      : finalizing
+                        ? "Applying the searchable text layer"
+                        : `Reading scanned page ${currentPage.toLocaleString()} of ${Math.max(phaseTotal, 1).toLocaleString()}`)}
                 {ocr.status === "done" && "OCR complete"}
                 {ocr.status === "failed" && "OCR stopped with an error"}
                 {ocr.status === "cancelled" && "OCR was cancelled"}
               </p>
               <p className="mt-0.5 truncate text-[11px] text-ink-soft">
                 {ocr.status === "done"
-                  ? `Searchable layer applied to all ${ocr.page_count.toLocaleString()} pages`
+                  ? ocr.pages_skipped > 0
+                    ? `Searchable PDF ready · ${ocr.pages_to_ocr.toLocaleString()} scanned · ${ocr.pages_skipped.toLocaleString()} kept as-is`
+                    : `Searchable layer applied to all ${ocr.page_count.toLocaleString()} pages`
                   : ocr.status === "failed"
                     ? "The error is shown below"
                     : ocr.message || statusLabel(ocr.status)}
@@ -295,17 +347,23 @@ export function OcrPage() {
               <div>
                 <div className="flex flex-wrap items-end justify-between gap-4">
                   <div>
-                    <div className="flex items-baseline gap-1.5">
+                    {ocr.status === "running" ? (
+                      <p
+                        className={cn(
+                          "text-[9px] font-semibold uppercase tracking-[0.16em]",
+                          orientation || preparing ? "text-info" : "text-accent",
+                        )}
+                      >
+                        {phaseLabel}
+                      </p>
+                    ) : null}
+                    <div className="mt-1 flex items-baseline gap-1.5">
                       <span className="font-display text-[54px] font-semibold leading-none tracking-[-0.04em] text-ink tabular-nums">
                         {percent}
                       </span>
                       <span className="font-display text-xl text-ink-soft">%</span>
                     </div>
-                    <p className="mt-1.5 text-[12px] text-ink-soft">
-                      {ocr.status === "queued"
-                        ? "Waiting for the worker to pick up this job"
-                        : `Page ${currentPage.toLocaleString()} of ${ocr.page_count.toLocaleString()} · ${ocr.pages_done.toLocaleString()} completed`}
-                    </p>
+                    <p className="mt-1.5 text-[12px] text-ink-soft">{phaseSummary}</p>
                   </div>
                   <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-right">
                     <div>
@@ -321,11 +379,7 @@ export function OcrPage() {
                         Rough ETA
                       </p>
                       <p className="mt-0.5 text-[13px] font-medium tabular-nums text-ink">
-                        {ocr.status === "queued"
-                          ? "Waiting"
-                          : eta != null
-                            ? `~${formatDuration(eta)}`
-                            : "Estimating"}
+                        {etaText}
                       </p>
                     </div>
                   </div>
@@ -337,12 +391,16 @@ export function OcrPage() {
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={percent}
-                  aria-label="OCR progress"
+                  aria-label={orientation ? "Orientation progress" : "OCR progress"}
                 >
                   <div
                     className={cn(
                       "h-full rounded-full transition-[width] duration-700 ease-out",
-                      ocr.cancel_requested ? "bg-warn" : "bg-accent",
+                      ocr.cancel_requested
+                        ? "bg-warn"
+                        : orientation || preparing
+                          ? "bg-info"
+                          : "bg-accent",
                     )}
                     style={{ width: `${Math.max(percent, active ? 1 : 0)}%` }}
                   />
@@ -382,14 +440,21 @@ export function OcrPage() {
                   <div>
                     <h3 className="text-[14px] font-semibold text-ink">Searchable PDF is ready</h3>
                     <p className="mt-0.5 text-[11.5px] leading-5 text-ink-soft">
-                      All {ocr.page_count.toLocaleString()} pages were processed. Download the OCR
-                      PDF, or continue to split the bundle into subdocuments.
+                      {ocr.pages_to_ocr > 0
+                        ? `All ${ocr.pages_to_ocr.toLocaleString()} scanned pages were processed.`
+                        : "No pages needed recognition."}
+                      {ocr.pages_skipped > 0
+                        ? ` ${ocr.pages_skipped.toLocaleString()} pages already had text and were kept as-is.`
+                        : ""}{" "}
+                      Download the OCR PDF, or continue to split the bundle into subdocuments.
                     </p>
                     <p className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-medium text-accent">
                       <RotateCw className="size-3.5" />
                       {ocr.message?.includes("reoriented")
                         ? ocr.message.replace("OCR complete · ", "")
-                        : "Orientation checked; no pages needed rotating."}
+                        : ocr.pages_skipped === ocr.page_count
+                          ? "All pages already had text; orientation and OCR were skipped."
+                          : "Orientation checked; no pages needed rotating."}
                     </p>
                   </div>
                 </div>
@@ -555,10 +620,10 @@ export function OcrPage() {
             </p>
             <ol className="mt-3 space-y-3">
               {[
-                "The existing text layer is stripped from a working copy.",
-                "Sideways or upside-down pages are turned upright.",
-                "Pages are rendered and recognized by PP-OCRv6 medium.",
-                "A new searchable OCR PDF is assembled.",
+                "Pages that already contain visible text are kept as-is.",
+                "Scanned pages are stripped of their old text layer.",
+                "Sideways or upside-down scans are turned upright.",
+                "Remaining pages are recognized by PP-OCRv6 medium and assembled.",
               ].map((copy, index) => (
                 <li key={copy} className="flex gap-2.5 text-[11px] leading-5 text-ink-soft">
                   <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border border-line bg-surface-muted text-[9px] font-semibold text-ink-faint">

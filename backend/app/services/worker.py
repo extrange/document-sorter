@@ -82,13 +82,13 @@ class OcrWorker:
         try:
             if not self.database.claim_ocr(document_id):
                 return
-            self.database.update(document_id, ocr_message="Loading OCR engine")
+            self.database.update(document_id, ocr_message="Preparing document")
             run_ocr_job(
                 database=self.database,
                 settings=self.settings,
                 document_id=document_id,
-                engine=self._get_engine(),
-                orientation_detector=self._get_orientation_detector(),
+                engine_factory=self._get_engine,
+                orientation_factory=self._get_orientation_detector,
             )
         except Exception as exc:  # pragma: no cover - defensive
             logger.exception("Unhandled OCR worker error for %s", document_id)
@@ -106,7 +106,7 @@ class OcrWorker:
                 settings=self.settings,
                 document_id=document_id,
                 page_number=page_number,
-                engine=self._get_engine(),
+                engine_factory=self._get_engine,
             )
         except Exception as exc:  # pragma: no cover - defensive
             logger.exception(

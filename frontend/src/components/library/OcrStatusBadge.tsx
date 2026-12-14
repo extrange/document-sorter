@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { AlertCircle, Check, Clock3, LoaderCircle, OctagonX, Play } from "lucide-react";
-import type { OcrInfo, OcrStatus } from "@/api/types";
+import type { OcrInfo, OcrPhase, OcrStatus } from "@/api/types";
 import { statusLabel } from "@/components/library/ocrStatus";
 import { Badge } from "@/components/ui/Badge";
 
@@ -32,6 +32,21 @@ const CONFIG: Record<
   },
 };
 
+function phaseLabel(phase: OcrPhase | null): string {
+  switch (phase) {
+    case "preparing":
+      return "Preparing";
+    case "orientation":
+      return "Orientation";
+    case "ocr":
+      return "";
+    case "finalizing":
+      return "Finishing";
+    default:
+      return "";
+  }
+}
+
 export function OcrStatusBadge({
   ocr,
   showProgress = false,
@@ -44,11 +59,14 @@ export function OcrStatusBadge({
     tone: "neutral" as const,
     icon: <Clock3 className="size-3" />,
   };
+  const phase = phaseLabel(ocr.phase);
   return (
     <Badge tone={config.tone}>
       {config.icon}
       {config.label}
-      {showProgress && ocr.status === "running" ? ` · ${Math.round(ocr.progress * 100)}%` : null}
+      {showProgress && ocr.status === "running"
+        ? ` · ${phase ? `${phase} ` : ""}${Math.round(ocr.progress * 100)}%`
+        : null}
     </Badge>
   );
 }

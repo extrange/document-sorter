@@ -48,6 +48,126 @@ def _has_text(path: Path) -> bool:
         document.close()
 
 
+def _visible_text_chars(page: fitz.Page) -> int:
+    """Count characters drawn as visible fill or stroke text."""
+    total = 0
+    for span in page.get_texttrace():
+        if span.get("type") not in {0, 1}:
+            continue
+        total += len(span.get("chars") or ())
+    return total
+
+
+def _image_coverage(page: fitz.Page) -> float:
+    """Estimate how much of the page is covered by displayed images."""
+    page_area = abs(page.rect)
+    if page_area <= 0:
+        return 0.0
+    covered = 0.0
+    for info in page.get_image_info():
+        try:
+            rect = fitz.Rect(info["bbox"]) & page.rect
+        except (KeyError, TypeError, ValueError):
+            continue
+        covered += max(0.0, abs(rect))
+    return min(1.0, covered / page_area)
+
+
+def page_has_existing_text(
+    page: fitz.Page,
+    *,
+    visible_min_chars: int = 20,
+    scan_image_coverage: float = 0.35,
+) -> bool:
+    """Return whether a page already carries real, visible text.
+
+    Pages that are just scans with a hidden OCR layer should keep going through
+    OCR. A text layer is enough when the page is not backed by a full-page scan,
+    which also covers digitally generated pages whose text is vector outlines.
+    """
+    if not page.get_text("text").strip():
+        return False
+    if _visible_text_chars(page) >= max(1, visible_min_chars):
+        return True
+    return _image_coverage(page) < scan_image_coverage
+
+
+def existing_text_pages(
+    path: Path,
+    *,
+    visible_min_chars: int = 20,
+    scan_image_coverage: float = 0.35,
+) -> list[int]:
+    """Return 1-based page numbers that already contain visible text."""
+    document = open_pdf(path)
+    try:
+        return [
+            index + 1
+            for index, page in enumerate(document)
+            if page_has_existing_text(
+                page,
+                visible_min_chars=visible_min_chars,
+                scan_image_coverage=scan_image_coverage,
+            )
+        ]
+    finally:
+        document.close()
+
+
+def build_working_pdf(
+    source: Path,
+    target: Path,
+    preserve_pages: list[int],
+    *,
+    dpi: int = 300,
+    timeout: int = 1800,
+) -> str:
+    """Create the text-stripped working copy, keeping selected pages intact.
+
+    ``preserve_pages`` are 1-based pages whose original content and text layer
+    must survive. Returns the stripping strategy, or ``preserved`` when every
+    page was kept.
+    """
+    source_pages = inspect_pdf(source)
+    preserved = sorted({int(page) for page in preserve_pages if 1 <= int(page) <= source_pages})
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    if not preserved:
+        return strip_text_layer(source, target, dpi=dpi, timeout=timeout)
+
+    if len(preserved) == source_pages:
+        temp = target.with_name(f"{target.stem}.tmp{target.suffix}")
+        shutil.copy2(source, temp)
+        temp.replace(target)
+        return "preserved"
+
+    stripped_temp = target.with_name(f"{target.stem}.textless.tmp.pdf")
+    stripped_temp.unlink(missing_ok=True)
+    try:
+        strategy = strip_text_layer(source, stripped_temp, dpi=dpi, timeout=timeout)
+        source_document = open_pdf(source)
+        output = open_pdf(stripped_temp)
+        try:
+            for page_number in preserved:
+                index = page_number - 1
+                output.delete_page(index)
+                output.insert_pdf(
+                    source_document,
+                    from_page=index,
+                    to_page=index,
+                    start_at=index,
+                )
+            temp = target.with_name(f"{target.stem}.tmp{target.suffix}")
+            output.save(temp, garbage=3, deflate=True)
+            temp.replace(target)
+        finally:
+            output.close()
+            source_document.close()
+        return strategy
+    finally:
+        stripped_temp.unlink(missing_ok=True)
+
+
 def _run_ghostscript_strip(source: Path, target: Path, timeout: int) -> None:
     executable = shutil.which("gs")
     if not executable:

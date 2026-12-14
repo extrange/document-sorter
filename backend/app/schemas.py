@@ -51,7 +51,13 @@ class OcrInfo(BaseModel):
     status: str
     pages_done: int
     page_count: int
+    pages_to_ocr: int = 0
+    pages_skipped: int = 0
     progress: float
+    phase: str | None = None
+    phase_done: int = 0
+    phase_total: int = 0
+    phase_started_at: str | None = None
     message: str | None = None
     error: str | None = None
     engine: str
@@ -87,6 +93,7 @@ class PageTextLine(BaseModel):
 class PageText(BaseModel):
     page: int
     engine: str = ""
+    skipped: bool = False
     image_width: int = 0
     image_height: int = 0
     lines: list[PageTextLine] = Field(default_factory=list)

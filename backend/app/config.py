@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     ocr_min_confidence: float = 0.2
     ocr_orientation_dpi: int = 150
     ocr_orientation_min_confidence: float = 0.9
+    ocr_skip_existing_text: bool = True
+    ocr_visible_text_min_chars: int = 20
+    ocr_scan_image_coverage: float = 0.35
     thumb_width: int = 220
     preview_width: int = 1400
     gs_timeout_seconds: int = 1800

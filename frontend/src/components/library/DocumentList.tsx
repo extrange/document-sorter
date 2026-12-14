@@ -60,7 +60,6 @@ export function DocumentList({
     if (!deleteTarget) return;
     deleteMutation.mutate(deleteTarget.id, {
       onSuccess: () => {
-        toast.success("Document deleted");
         setDeleteTarget(null);
       },
       onError: (mutationError) => {
@@ -177,7 +176,12 @@ export function DocumentList({
                   {active ? (
                     <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-[#e9e3d6]">
                       <div
-                        className="h-full rounded-full bg-accent transition-[width] duration-500"
+                        className={cn(
+                          "h-full rounded-full transition-[width] duration-500",
+                          document.ocr.phase === "orientation" || document.ocr.phase === "preparing"
+                            ? "bg-info"
+                            : "bg-accent",
+                        )}
                         style={{ width: `${Math.max(2, document.ocr.progress * 100)}%` }}
                       />
                     </div>

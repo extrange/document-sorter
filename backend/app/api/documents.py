@@ -308,6 +308,7 @@ def _page_text_from_cache(payload: dict, page_number: int) -> PageText:
     return PageText(
         page=page_number,
         engine=str(payload.get("engine") or ""),
+        skipped=bool(payload.get("skipped")),
         image_width=_dimension("image_width"),
         image_height=_dimension("image_height"),
         lines=lines,

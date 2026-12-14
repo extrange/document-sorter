@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 import pymupdf as fitz
 
 from ..config import Settings
-from ..db import Database, parse_page_rotations, utc_now
+from ..db import Database, parse_page_rotations, parse_stale_pages, utc_now
 from ..schemas import SplitState
 from .ocr_engine import (
     OcrEngine,
@@ -20,11 +21,13 @@ from .ocr_engine import (
 from .pdf import (
     PdfError,
     add_text_layer,
+    build_working_pdf,
+    existing_text_pages,
     extract_text_by_page,
     inspect_pdf,
     open_pdf,
+    page_has_existing_text,
     replace_page_with_text_layer,
-    strip_text_layer,
     write_oriented_pdf,
     write_rotated_pdf,
 )
@@ -84,6 +87,45 @@ def _update_progress(
     )
 
 
+def _start_phase(
+    database: Database,
+    document_id: str,
+    *,
+    phase: str,
+    done: int,
+    total: int,
+    message: str,
+    pages_done: int | None = None,
+) -> None:
+    fields = {
+        "ocr_phase": phase,
+        "ocr_phase_started_at": utc_now(),
+        "ocr_phase_done": done,
+        "ocr_phase_total": total,
+        "ocr_message": message,
+    }
+    if pages_done is not None:
+        fields["ocr_pages_done"] = pages_done
+    database.update(document_id, **fields)
+
+
+def _phase_progress(
+    database: Database,
+    document_id: str,
+    *,
+    done: int,
+    message: str,
+    pages_done: int | None = None,
+) -> None:
+    fields = {
+        "ocr_phase_done": done,
+        "ocr_message": message,
+    }
+    if pages_done is not None:
+        fields["ocr_pages_done"] = pages_done
+    database.update(document_id, **fields)
+
+
 def _mark_cancelled(database: Database, document_id: str) -> None:
     database.update(
         document_id,
@@ -91,6 +133,8 @@ def _mark_cancelled(database: Database, document_id: str) -> None:
         ocr_error=None,
         ocr_message="OCR cancelled",
         ocr_finished_at=utc_now(),
+        ocr_phase=None,
+        ocr_phase_started_at=None,
     )
 
 
@@ -117,6 +161,59 @@ def _read_orientation(path: Path) -> dict | None:
     return payload if isinstance(payload, dict) else None
 
 
+def text_pages_path(settings: Settings, document_id: str) -> Path:
+    return document_dir(settings, document_id) / "text_pages.json"
+
+
+def _read_text_pages(settings: Settings, document_id: str) -> list[int] | None:
+    payload = _read_orientation(text_pages_path(settings, document_id))
+    if payload is None:
+        return None
+    return parse_stale_pages(json.dumps(payload.get("pages") or []))
+
+
+def _write_text_pages(
+    settings: Settings,
+    document_id: str,
+    pages: list[int],
+) -> None:
+    _write_json_atomic(
+        text_pages_path(settings, document_id),
+        {
+            "pages": sorted(pages),
+            "visible_text_min_chars": settings.ocr_visible_text_min_chars,
+            "scan_image_coverage": settings.ocr_scan_image_coverage,
+            "detected_at": utc_now(),
+        },
+    )
+
+
+def _detect_text_pages(settings: Settings, source: Path) -> list[int]:
+    if not settings.ocr_skip_existing_text:
+        return []
+    try:
+        return existing_text_pages(
+            source,
+            visible_min_chars=settings.ocr_visible_text_min_chars,
+            scan_image_coverage=settings.ocr_scan_image_coverage,
+        )
+    except Exception:
+        logger.exception("Could not check for existing text pages")
+        return []
+
+
+def _skip_payload(engine: OcrEngine | None, *, rotation: int = 0) -> dict:
+    return {
+        "engine": engine.name if engine is not None else "existing text",
+        "skipped": True,
+        "reason": "existing_text",
+        "lines": [],
+        "rotation": rotation,
+        "image_width": 0,
+        "image_height": 0,
+    }
+
+
 def _orientation_ready(settings: Settings, document_id: str) -> bool:
     folder = document_dir(settings, document_id)
     payload = _read_orientation(folder / "orientation.json")
@@ -127,7 +224,11 @@ def _orientation_ready(settings: Settings, document_id: str) -> bool:
 
 
 def _low_confidence_count(pages: list[dict]) -> int:
-    return sum(1 for page in pages if page.get("detected_angle") and not page.get("applied"))
+    return sum(
+        1
+        for page in pages
+        if not page.get("skipped") and page.get("detected_angle") and not page.get("applied")
+    )
 
 
 def _prepare_oriented_pdf(
@@ -136,7 +237,10 @@ def _prepare_oriented_pdf(
     settings: Settings,
     document_id: str,
     stripped: Path,
+    pages_to_ocr: list[int],
+    skipped_pages: set[int],
     detector: OrientationDetector | None,
+    detector_factory: Callable[[], OrientationDetector] | None = None,
 ) -> tuple[int, int] | None:
     """Detect page orientation and build ``oriented.pdf`` when needed.
 
@@ -153,64 +257,102 @@ def _prepare_oriented_pdf(
         pages = payload.get("pages") or []
         return int(payload.get("rotated") or 0), _low_confidence_count(pages)
 
-    try:
-        classifier = detector or build_orientation_detector(settings)
-    except Exception:
-        logger.exception("Could not build the orientation detector for %s", document_id)
-        return 0, 0
+    page_count = inspect_pdf(stripped)
+    pages: list[dict] = [
+        {
+            "page": page,
+            "angle": 0,
+            "detected_angle": 0,
+            "score": 0.0,
+            "applied": False,
+            "skipped": True,
+        }
+        for page in sorted(skipped_pages)
+        if 1 <= page <= page_count
+    ]
 
-    pages: list[dict] = []
-    page_count = 0
-    try:
-        document = open_pdf(stripped)
+    if pages_to_ocr:
         try:
-            page_count = document.page_count
-            for index in range(page_count):
-                page_number = index + 1
-                if database.cancel_requested(document_id):
-                    return None
-                _update_progress(
-                    database,
-                    document_id,
-                    pages_done=0,
-                    message=f"Checking page orientation {page_number} of {page_count}",
+            classifier = detector
+            if classifier is None:
+                classifier = (
+                    detector_factory()
+                    if detector_factory is not None
+                    else build_orientation_detector(settings)
                 )
-                page = document.load_page(index)
-                pixmap = page.get_pixmap(
-                    dpi=settings.ocr_orientation_dpi,
-                    alpha=False,
-                    colorspace=fitz.csRGB,
-                )
-                image = _pixmap_to_rgb_array(pixmap)
-                try:
-                    angle, score = classifier.detect(image, page_number)
-                except Exception:
-                    logger.exception(
-                        "Orientation detection failed for %s page %s", document_id, page_number
+        except Exception:
+            logger.exception("Could not build the orientation detector for %s", document_id)
+            return 0, 0
+
+        total = len(pages_to_ocr)
+        checked = 0
+        _start_phase(
+            database,
+            document_id,
+            phase="orientation",
+            done=0,
+            total=total,
+            message=f"Checking page orientation 1 of {total}",
+        )
+        try:
+            document = open_pdf(stripped)
+            try:
+                for page_number in pages_to_ocr:
+                    if database.cancel_requested(document_id):
+                        return None
+                    page = document.load_page(page_number - 1)
+                    pixmap = page.get_pixmap(
+                        dpi=settings.ocr_orientation_dpi,
+                        alpha=False,
+                        colorspace=fitz.csRGB,
                     )
-                    angle, score = 0, 0.0
-                applied = (
-                    angle in {90, 180, 270} and score >= settings.ocr_orientation_min_confidence
-                )
-                pages.append(
-                    {
-                        "page": page_number,
-                        "angle": angle if applied else 0,
-                        "detected_angle": angle,
-                        "score": round(float(score), 4),
-                        "applied": applied,
-                    }
-                )
-        finally:
-            document.close()
-    except Exception:
-        logger.exception("Orientation preflight failed for %s; continuing without it", document_id)
-        return 0, 0
+                    image = _pixmap_to_rgb_array(pixmap)
+                    try:
+                        angle, score = classifier.detect(image, page_number)
+                    except Exception:
+                        logger.exception(
+                            "Orientation detection failed for %s page %s",
+                            document_id,
+                            page_number,
+                        )
+                        angle, score = 0, 0.0
+                    applied = (
+                        angle in {90, 180, 270} and score >= settings.ocr_orientation_min_confidence
+                    )
+                    pages.append(
+                        {
+                            "page": page_number,
+                            "angle": angle if applied else 0,
+                            "detected_angle": angle,
+                            "score": round(float(score), 4),
+                            "applied": applied,
+                        }
+                    )
+                    checked += 1
+                    next_page = min(total, checked + 1)
+                    _phase_progress(
+                        database,
+                        document_id,
+                        done=checked,
+                        message=f"Checking page orientation {next_page} of {total}",
+                    )
+            finally:
+                document.close()
+        except Exception:
+            logger.exception(
+                "Orientation preflight failed for %s; continuing without it", document_id
+            )
+            return 0, 0
 
-    if database.cancel_requested(document_id):
-        return None
+        if database.cancel_requested(document_id):
+            return None
 
-    page_angles = {int(page["page"]): int(page["angle"]) for page in pages if page["applied"]}
+    pages.sort(key=lambda item: int(item["page"]))
+    page_angles = {
+        int(page["page"]): int(page["angle"])
+        for page in pages
+        if page["applied"] and not page.get("skipped")
+    }
     rotated = len(page_angles)
     try:
         if rotated:
@@ -252,8 +394,10 @@ def run_ocr_job(
     database: Database,
     settings: Settings,
     document_id: str,
-    engine: OcrEngine,
+    engine: OcrEngine | None = None,
     orientation_detector: OrientationDetector | None = None,
+    engine_factory: Callable[[], OcrEngine] | None = None,
+    orientation_factory: Callable[[], OrientationDetector] | None = None,
 ) -> None:
     row = database.get(document_id)
     if row is None:
@@ -265,60 +409,89 @@ def run_ocr_job(
     source = folder / "source.pdf"
     stripped = folder / "stripped.pdf"
     oriented = folder / "oriented.pdf"
+    orientation_path = folder / "orientation.json"
     render_path = folder / "render.pdf"
     output = folder / "ocr.pdf"
     cache_dir = folder / "ocr_pages"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        previous_text_pages = _read_text_pages(settings, document_id)
+        text_pages = previous_text_pages if settings.ocr_skip_existing_text else None
+        if text_pages is None:
+            if not settings.ocr_skip_existing_text and previous_text_pages:
+                stripped.unlink(missing_ok=True)
+                orientation_path.unlink(missing_ok=True)
+                oriented.unlink(missing_ok=True)
+                render_path.unlink(missing_ok=True)
+            _update_progress(
+                database,
+                document_id,
+                pages_done=0,
+                message="Checking for pages that already have text",
+            )
+            text_pages = _detect_text_pages(settings, source)
+            if text_pages and stripped.exists():
+                stripped.unlink(missing_ok=True)
+                orientation_path.unlink(missing_ok=True)
+                oriented.unlink(missing_ok=True)
+                render_path.unlink(missing_ok=True)
+            _write_text_pages(settings, document_id, text_pages)
+        text_pages = [page for page in text_pages if 1 <= page <= page_count]
+        skipped_pages = set(text_pages)
+        pages_to_ocr = [
+            page_number
+            for page_number in range(1, page_count + 1)
+            if page_number not in skipped_pages
+        ]
+        database.update(
+            document_id,
+            ocr_skipped_pages_json=json.dumps(text_pages),
+        )
+
         if not stripped.exists():
             _update_progress(
                 database,
                 document_id,
                 pages_done=0,
-                message="Stripping the existing PDF text layer",
+                message=(
+                    "Preparing pages with existing text"
+                    if text_pages
+                    else "Stripping the existing PDF text layer"
+                ),
             )
-            strategy = strip_text_layer(
+            strategy = build_working_pdf(
                 source,
                 stripped,
+                text_pages,
                 dpi=settings.ocr_dpi,
                 timeout=settings.gs_timeout_seconds,
             )
-            logger.info("Stripped %s using %s", document_id, strategy)
+            logger.info("Prepared %s using %s", document_id, strategy)
         stripped_pages = inspect_pdf(stripped)
         if stripped_pages != page_count:
-            raise PdfError("The stripped PDF does not have the expected number of pages.")
+            raise PdfError("The working PDF does not have the expected number of pages.")
+
+        for page_number in text_pages:
+            _write_json_atomic(
+                page_cache_path(settings, document_id, page_number),
+                _skip_payload(engine),
+            )
 
         result = _prepare_oriented_pdf(
             database=database,
             settings=settings,
             document_id=document_id,
             stripped=stripped,
+            pages_to_ocr=pages_to_ocr,
+            skipped_pages=skipped_pages,
             detector=orientation_detector,
+            detector_factory=orientation_factory,
         )
         if result is None:
             _mark_cancelled(database, document_id)
             return
         reoriented, low_confidence = result
-        if reoriented:
-            _update_progress(
-                database,
-                document_id,
-                pages_done=0,
-                message=(
-                    f"Reoriented {reoriented} page{'s' if reoriented != 1 else ''}; starting OCR"
-                ),
-            )
-        elif low_confidence:
-            _update_progress(
-                database,
-                document_id,
-                pages_done=0,
-                message=(
-                    f"Left {low_confidence} low-confidence page"
-                    f"{'s' if low_confidence != 1 else ''} unchanged; starting OCR"
-                ),
-            )
 
         base_source = oriented if oriented.exists() else stripped
         if manual_rotations:
@@ -330,75 +503,130 @@ def run_ocr_job(
 
         pages_done = sum(
             1
-            for page_number in range(1, page_count + 1)
+            for page_number in pages_to_ocr
             if read_page_cache(page_cache_path(settings, document_id, page_number)) is not None
         )
-        if pages_done:
-            _update_progress(
+        phase_note: list[str] = []
+        if reoriented:
+            phase_note.append(f"{reoriented} page{'s' if reoriented != 1 else ''} reoriented")
+        if low_confidence:
+            phase_note.append(
+                f"{low_confidence} low-confidence page"
+                f"{'s' if low_confidence != 1 else ''} left unchanged"
+            )
+        if text_pages:
+            phase_note.append(
+                f"{len(text_pages)} page{'s' if len(text_pages) != 1 else ''} kept as-is"
+            )
+        ocr_engine = engine
+        if pages_to_ocr:
+            _start_phase(
                 database,
                 document_id,
+                phase="ocr",
+                done=pages_done,
+                total=len(pages_to_ocr),
+                message="; ".join(
+                    [
+                        *phase_note,
+                        "loading OCR models" if ocr_engine is None else "starting OCR",
+                    ]
+                ),
                 pages_done=pages_done,
-                message=f"Resuming OCR after page {pages_done}",
             )
-
-        document = open_pdf(render_source)
-        try:
-            for page_number in range(1, page_count + 1):
-                if database.cancel_requested(document_id):
-                    _mark_cancelled(database, document_id)
-                    return
-
-                cache_path = page_cache_path(settings, document_id, page_number)
-                cached = read_page_cache(cache_path)
-                if cached is None:
-                    started = time.perf_counter()
-                    if page_number == 1:
-                        _update_progress(
-                            database,
-                            document_id,
-                            pages_done=pages_done,
-                            message=(
-                                "Loading PP-OCRv6 medium models "
-                                "(the first run downloads model weights)"
-                            ),
-                        )
-                    page = document.load_page(page_number - 1)
-                    pixmap = page.get_pixmap(
-                        dpi=settings.ocr_dpi,
-                        alpha=False,
-                        colorspace=fitz.csRGB,
-                    )
-                    image = _pixmap_to_rgb_array(pixmap)
-                    ocr_page: OcrPage = engine.process(image, page_number)
-                    _write_json_atomic(cache_path, ocr_page.to_dict())
-                    pages_done += 1
-                    elapsed = time.perf_counter() - started
-                    logger.info(
-                        "OCR %s page %s/%s in %.2fs (%s lines)",
-                        document_id,
-                        page_number,
-                        page_count,
-                        elapsed,
-                        len(ocr_page.lines),
-                    )
-                _update_progress(
+            if ocr_engine is None:
+                if engine_factory is None:
+                    raise PdfError("The OCR engine is not available.")
+                _phase_progress(
                     database,
                     document_id,
+                    done=pages_done,
+                    message=(
+                        "Loading PP-OCRv6 medium models (the first run downloads model weights)"
+                    ),
                     pages_done=pages_done,
-                    message=f"OCR page {page_number} of {page_count}",
                 )
-        finally:
-            document.close()
+                ocr_engine = engine_factory()
+            if pages_done:
+                _phase_progress(
+                    database,
+                    document_id,
+                    done=pages_done,
+                    message=f"Resuming OCR after page {pages_done} of {len(pages_to_ocr)}",
+                    pages_done=pages_done,
+                )
+            else:
+                _phase_progress(
+                    database,
+                    document_id,
+                    done=0,
+                    message=f"OCR page 1 of {len(pages_to_ocr)}",
+                    pages_done=0,
+                )
+        else:
+            _start_phase(
+                database,
+                document_id,
+                phase="finalizing",
+                done=1,
+                total=1,
+                message="No OCR needed; assembling the searchable PDF",
+            )
+
+        if pages_to_ocr:
+            if ocr_engine is None:
+                raise PdfError("The OCR engine is not available.")
+            document = open_pdf(render_source)
+            try:
+                for page_number in pages_to_ocr:
+                    if database.cancel_requested(document_id):
+                        _mark_cancelled(database, document_id)
+                        return
+
+                    cache_path = page_cache_path(settings, document_id, page_number)
+                    cached = read_page_cache(cache_path)
+                    if cached is None:
+                        started = time.perf_counter()
+                        page = document.load_page(page_number - 1)
+                        pixmap = page.get_pixmap(
+                            dpi=settings.ocr_dpi,
+                            alpha=False,
+                            colorspace=fitz.csRGB,
+                        )
+                        image = _pixmap_to_rgb_array(pixmap)
+                        ocr_page: OcrPage = ocr_engine.process(image, page_number)
+                        _write_json_atomic(cache_path, ocr_page.to_dict())
+                        pages_done += 1
+                        elapsed = time.perf_counter() - started
+                        logger.info(
+                            "OCR %s page %s/%s in %.2fs (%s lines)",
+                            document_id,
+                            pages_done,
+                            len(pages_to_ocr),
+                            elapsed,
+                            len(ocr_page.lines),
+                        )
+                    _phase_progress(
+                        database,
+                        document_id,
+                        done=pages_done,
+                        message=f"OCR page {pages_done} of {len(pages_to_ocr)}",
+                        pages_done=pages_done,
+                    )
+            finally:
+                document.close()
 
         if database.cancel_requested(document_id):
             _mark_cancelled(database, document_id)
             return
 
-        _update_progress(
-            database,
+        database.update(
             document_id,
-            pages_done=page_count,
-            message="Applying searchable OCR text layer",
+            ocr_phase="finalizing",
+            ocr_phase_started_at=utc_now(),
+            ocr_phase_done=1,
+            ocr_phase_total=1,
+            ocr_message="Applying searchable OCR text layer",
         )
         pages_data = []
         for page_number in range(1, page_count + 1):
@@ -419,26 +647,37 @@ def run_ocr_job(
         ):
             raise PdfError("The generated PDF has no extractable OCR text.")
 
-        message = "OCR complete"
+        parts = ["OCR complete"]
         if reoriented:
-            message = f"OCR complete · {reoriented} page{'s' if reoriented != 1 else ''} reoriented"
+            parts.append(f"{reoriented} page{'s' if reoriented != 1 else ''} reoriented")
+        if text_pages:
+            parts.append(
+                f"{len(text_pages)} page{'s' if len(text_pages) != 1 else ''} already had text"
+            )
         database.update(
             document_id,
             ocr_status="done",
-            ocr_pages_done=page_count,
+            ocr_pages_done=len(pages_to_ocr),
             ocr_error=None,
-            ocr_message=message,
+            ocr_message=" · ".join(parts),
             ocr_finished_at=utc_now(),
             ocr_cancel_requested=0,
+            ocr_phase=None,
+            ocr_phase_started_at=None,
+            ocr_phase_done=len(pages_to_ocr),
+            ocr_phase_total=len(pages_to_ocr),
+            ocr_skipped_pages_json=json.dumps(text_pages),
             ocr_stale_pages_json="[]",
             ocr_page_errors_json="{}",
         )
         logger.info(
-            "OCR complete for %s: %s text lines inserted, %s skipped, %s pages reoriented",
+            "OCR complete for %s: %s text lines inserted, %s skipped, %s pages reoriented, "
+            "%s pages kept as-is",
             document_id,
             stats["inserted"],
             stats["skipped"],
             reoriented,
+            len(text_pages),
         )
     except Exception as exc:
         logger.exception("OCR failed for %s", document_id)
@@ -448,6 +687,8 @@ def run_ocr_job(
             ocr_error=str(exc),
             ocr_message="OCR failed",
             ocr_finished_at=utc_now(),
+            ocr_phase=None,
+            ocr_phase_started_at=None,
         )
 
 
@@ -457,7 +698,8 @@ def run_page_ocr(
     settings: Settings,
     document_id: str,
     page_number: int,
-    engine: OcrEngine,
+    engine: OcrEngine | None = None,
+    engine_factory: Callable[[], OcrEngine] | None = None,
 ) -> None:
     """Re-recognize one page and replace its searchable PDF page."""
     row = database.get(document_id)
@@ -480,24 +722,32 @@ def run_page_ocr(
         return
 
     rotation = parse_page_rotations(row["page_rotations_json"]).get(page_number, 0)
+    text_pages = _read_text_pages(settings, document_id) if settings.ocr_skip_existing_text else []
     try:
+        skipped = False
+        image = None
         document = open_pdf(base)
         try:
             page = document.load_page(page_number - 1)
-            if rotation in {90, 180, 270}:
-                page.set_rotation((page.rotation + rotation) % 360)
-            pixmap = page.get_pixmap(
-                dpi=settings.ocr_dpi,
-                alpha=False,
-                colorspace=fitz.csRGB,
-            )
-            image = _pixmap_to_rgb_array(pixmap)
+            if text_pages is not None:
+                skipped = page_number in text_pages
+            else:
+                skipped = page_has_existing_text(
+                    page,
+                    visible_min_chars=settings.ocr_visible_text_min_chars,
+                    scan_image_coverage=settings.ocr_scan_image_coverage,
+                )
+            if not skipped:
+                if rotation in {90, 180, 270}:
+                    page.set_rotation((page.rotation + rotation) % 360)
+                pixmap = page.get_pixmap(
+                    dpi=settings.ocr_dpi,
+                    alpha=False,
+                    colorspace=fitz.csRGB,
+                )
+                image = _pixmap_to_rgb_array(pixmap)
         finally:
             document.close()
-
-        ocr_page = engine.process(image, page_number)
-        payload = ocr_page.to_dict()
-        payload["rotation"] = rotation
 
         current = database.get(document_id)
         if current is None or current["ocr_status"] != "done":
@@ -505,6 +755,34 @@ def run_page_ocr(
         current_rotation = parse_page_rotations(current["page_rotations_json"]).get(page_number, 0)
         if current_rotation != rotation:
             return
+
+        if skipped:
+            payload = _skip_payload(engine, rotation=rotation)
+            _write_json_atomic(page_cache_path(settings, document_id, page_number), payload)
+            replace_page_with_text_layer(
+                ocr_pdf,
+                base,
+                page_number,
+                payload,
+                rotation=rotation,
+            )
+            database.remove_stale_page(document_id, page_number)
+            logger.info(
+                "Page rotation refreshed for %s page %s without OCR (existing text)",
+                document_id,
+                page_number,
+            )
+            return
+
+        if image is None:
+            raise PdfError("The page could not be rendered for OCR.")
+        if engine is None:
+            if engine_factory is None:
+                raise PdfError("The OCR engine is not available.")
+            engine = engine_factory()
+        ocr_page: OcrPage = engine.process(image, page_number)
+        payload = ocr_page.to_dict()
+        payload["rotation"] = rotation
 
         _write_json_atomic(page_cache_path(settings, document_id, page_number), payload)
         replace_page_with_text_layer(

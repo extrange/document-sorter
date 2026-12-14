@@ -53,22 +53,15 @@ export function UploadDropzone() {
       queryClient.setQueryData(queryKeys.detail(document.id), document);
       void queryClient.invalidateQueries({ queryKey: queryKeys.list });
 
-      let ocrStarted = true;
       try {
         const started = await api.startOcr(document.id, false);
         queryClient.setQueryData(queryKeys.detail(document.id), started);
       } catch (startError) {
-        ocrStarted = false;
         toast.warning("PDF uploaded, but OCR did not start", {
           description: getErrorMessage(startError),
         });
       }
 
-      toast.success("PDF uploaded", {
-        description: `${document.filename} · ${document.page_count.toLocaleString()} pages. ${
-          ocrStarted ? "OCR is starting now." : "The OCR page will retry automatically."
-        }`,
-      });
       navigate(`/documents/${document.id}/ocr`);
     } catch (uploadError) {
       if (uploadError instanceof DOMException && uploadError.name === "AbortError") {

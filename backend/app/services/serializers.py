@@ -25,13 +25,32 @@ def ocr_info(row, settings: Settings) -> OcrInfo:
     status = row["ocr_status"]
     page_count = int(row["page_count"])
     pages_done = int(row["ocr_pages_done"] or 0)
+    skipped_pages = parse_stale_pages(row["ocr_skipped_pages_json"])
+    pages_skipped = len(skipped_pages)
+    pages_to_ocr = max(0, page_count - pages_skipped)
+    phase = row["ocr_phase"]
+    phase_done = int(row["ocr_phase_done"] or 0)
+    phase_total = int(row["ocr_phase_total"] or 0)
+    if status == "done":
+        progress = 1.0
+    elif status == "running" and phase_total:
+        progress = min(1.0, phase_done / phase_total)
+    elif status == "running" and pages_to_ocr == 0:
+        progress = 1.0
+    else:
+        progress = min(1.0, pages_done / max(1, pages_to_ocr))
     output = settings.documents_dir / row["id"] / "ocr.pdf"
-    progress = 1.0 if status == "done" else min(1.0, pages_done / max(1, page_count))
     return OcrInfo(
         status=status,
         pages_done=pages_done,
         page_count=page_count,
+        pages_to_ocr=pages_to_ocr,
+        pages_skipped=pages_skipped,
         progress=progress,
+        phase=phase,
+        phase_done=phase_done,
+        phase_total=phase_total,
+        phase_started_at=row["ocr_phase_started_at"],
         message=row["ocr_message"],
         error=row["ocr_error"],
         engine=engine_label(settings),

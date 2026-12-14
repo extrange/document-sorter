@@ -25,6 +25,7 @@ createRoot(document.getElementById("root")!).render(
           position="bottom-right"
           richColors
           closeButton
+          duration={8000}
           toastOptions={{
             style: {
               background: "#fffdf8",

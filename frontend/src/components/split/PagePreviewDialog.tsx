@@ -372,11 +372,13 @@ function OcrTextPanel({
       ? "The last OCR refresh failed"
       : queryError
         ? "Text unavailable"
-        : data
-          ? `${data.lines.length.toLocaleString()} ${data.lines.length === 1 ? "line" : "lines"}${
-              average != null ? ` · ${average}% avg confidence` : ""
-            }`
-          : "Read-only recognition preview";
+        : data?.skipped
+          ? "Kept as-is · existing text"
+          : data
+            ? `${data.lines.length.toLocaleString()} ${data.lines.length === 1 ? "line" : "lines"}${
+                average != null ? ` · ${average}% avg confidence` : ""
+              }`
+            : "Read-only recognition preview";
 
   return (
     <aside
@@ -461,6 +463,12 @@ function OcrTextPanel({
             icon={<ScanText className="size-4" />}
             title="No OCR text loaded"
             copy="Open another page or try again."
+          />
+        ) : data.skipped ? (
+          <PanelState
+            icon={<ScanText className="size-4" />}
+            title="Text kept as-is"
+            copy="This page already has a visible text layer, so it was not re-OCR'd. Rotation still works normally."
           />
         ) : data.lines.length === 0 ? (
           <PanelState

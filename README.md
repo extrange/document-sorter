@@ -8,12 +8,14 @@ It has a React frontend, a FastAPI backend, and a reproducible
 
 ## What it does
 
-1. **Upload** a scanned PDF. Uploading and OCR start immediately; there is no
-   separate start step.
-2. **Strip** the existing text layer and re-OCR every page with
-   **PP-OCRv6 medium** (detection + recognition, CPU by default; GPU optional).
-   Every run **auto-reorients** sideways or upside-down pages before OCR with
-   the PP-LCNet page-orientation classifier.
+1. **Upload** a PDF. Uploading and OCR start immediately; there is no separate
+   start step.
+2. **Keep** pages that already contain visible text exactly as-is. Scanned pages
+   are stripped of their old text layer and re-OCR'd with **PP-OCRv6 medium**
+   (detection + recognition, CPU by default; GPU optional). Every run
+   **auto-reorients** sideways or upside-down scanned pages before OCR with the
+   PP-LCNet page-orientation classifier. The app shows separate orientation and
+   OCR phases, each with progress and an ETA.
 3. **Apply an invisible, searchable text layer** and download the processed PDF.
 4. **Split** the PDF into subdocuments with a visual page workspace. Pages can be
    assigned, moved, excluded, or split at page boundaries. Coverage gaps,
@@ -222,12 +224,13 @@ Runtime data lives in `data/`:
 ```
 data/app.db
 data/documents/<id>/source.pdf
-data/documents/<id>/stripped.pdf
-data/documents/<id>/oriented.pdf       # only when auto-reorient changed pages
-data/documents/<id>/orientation.json   # per-page detected angles and confidence
-data/documents/<id>/render.pdf         # oriented copy plus manual page rotations
+data/documents/<id>/stripped.pdf         # stripped scans plus preserved text pages
+data/documents/<id>/text_pages.json      # pages kept as-is because they already have text
+data/documents/<id>/oriented.pdf         # only when auto-reorient changed pages
+data/documents/<id>/orientation.json     # per-page detected angles and confidence
+data/documents/<id>/render.pdf           # oriented copy plus manual page rotations
 data/documents/<id>/ocr.pdf
-data/documents/<id>/ocr_pages/*.json   # resumable OCR cache
+data/documents/<id>/ocr_pages/*.json     # resumable OCR cache
 data/documents/<id>/thumbnails/
 data/documents/<id>/previews/
 ```
@@ -251,16 +254,23 @@ All settings can be overridden with environment variables prefixed
 | `DOCSORTER_OCR_MIN_CONFIDENCE`             | `0.2`                  | Drop low-confidence OCR lines          |
 | `DOCSORTER_OCR_ORIENTATION_DPI`            | `150`                  | Page render resolution for orientation |
 | `DOCSORTER_OCR_ORIENTATION_MIN_CONFIDENCE` | `0.9`                  | Rotate only above this confidence      |
+| `DOCSORTER_OCR_SKIP_EXISTING_TEXT`         | `true`                 | Keep pages that already have text      |
+| `DOCSORTER_OCR_VISIBLE_TEXT_MIN_CHARS`     | `20`                   | Visible text needed to keep a page     |
+| `DOCSORTER_OCR_SCAN_IMAGE_COVERAGE`        | `0.35`                 | Image coverage treated as a scan       |
 | `DOCSORTER_GS_TIMEOUT_SECONDS`             | `1800`                 | Ghostscript timeout                    |
 
 ## Notes and limitations
 
 - Splits are at page boundaries only. A subdocument cannot start halfway down a
   page.
-- Auto-reorient always runs and is conservative: the PP-LCNet classifier only
-  corrects 90°/180°/270° turns, and low-confidence pages are left as scanned.
-  It does not deskew slightly crooked scans. Missed pages can be corrected
-  manually from the splitter preview.
+- Pages that already contain visible text (or a native text layer on a page that
+  is not a full-page scan) are kept untouched. Hidden OCR layers on scans do not
+  count as visible text, so those pages are still re-OCR'd. The thresholds are
+  configurable with the environment variables above.
+- Auto-reorient always runs for scanned pages and is conservative: the PP-LCNet
+  classifier only corrects 90°/180°/270° turns, and low-confidence pages are
+  left as scanned. It does not deskew slightly crooked scans. Missed pages can
+  be corrected manually from the splitter preview.
 - Manual page rotations are stored per document and applied relative to the
   base orientation. Rotating pages, individually or as a selection, triggers an
   OCR refresh for each affected page; a full OCR re-run also applies manual

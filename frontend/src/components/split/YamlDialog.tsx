@@ -93,11 +93,6 @@ export function YamlDialog({
       }
       const result = await api.importSplit(documentId, importText);
       onImported(result.document);
-      toast.success("Split imported from YAML", {
-        description: result.warnings.length
-          ? `${result.warnings.length} warning${result.warnings.length === 1 ? "" : "s"} to review.`
-          : "The page assignments were replaced.",
-      });
       for (const warning of result.warnings) {
         toast.warning("YAML warning", { description: warning });
       }

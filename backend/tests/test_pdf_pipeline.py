@@ -5,6 +5,8 @@ from pathlib import Path
 import pymupdf as fitz
 from app.services.pdf import (
     add_text_layer,
+    build_working_pdf,
+    existing_text_pages,
     extract_text_by_page,
     inspect_pdf,
     replace_page_with_text_layer,
@@ -107,3 +109,42 @@ def test_slice_pdf_keeps_requested_order(tmp_path: Path, sample_pdf: Path) -> No
     assert inspect_pdf(output) == 2
     text = "\n".join(extract_text_by_page(output))
     assert text.index("Invoice page 1") < text.index("Invoice page 3")
+
+
+def test_existing_text_detection_ignores_hidden_ocr_scans(
+    tmp_path: Path,
+    sample_pdf: Path,
+    scanned_pdf: Path,
+) -> None:
+    assert existing_text_pages(sample_pdf) == [1, 2, 3]
+    assert existing_text_pages(scanned_pdf) == []
+
+    hidden_ocr = tmp_path / "hidden-ocr-scan.pdf"
+    document = fitz.open(scanned_pdf)
+    try:
+        for page in document:
+            page.insert_text(
+                (40, 40),
+                "Invisible OCR text layer",
+                fontsize=11,
+                render_mode=3,
+            )
+        document.save(hidden_ocr)
+    finally:
+        document.close()
+
+    assert existing_text_pages(hidden_ocr) == []
+
+
+def test_build_working_pdf_preserves_original_text_pages(
+    tmp_path: Path,
+    sample_pdf: Path,
+) -> None:
+    working = tmp_path / "working.pdf"
+    strategy = build_working_pdf(sample_pdf, working, [1, 3], dpi=150)
+    assert strategy in {"ghostscript", "raster"}
+    assert inspect_pdf(working) == 3
+    text = extract_text_by_page(working)
+    assert "Invoice page 1" in text[0]
+    assert not text[1].strip()
+    assert "Invoice page 3" in text[2]

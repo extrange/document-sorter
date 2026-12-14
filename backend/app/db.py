@@ -26,6 +26,11 @@ CREATE TABLE IF NOT EXISTS documents (
     ocr_finished_at TEXT,
     ocr_cancel_requested INTEGER NOT NULL DEFAULT 0,
     ocr_auto_rotate INTEGER NOT NULL DEFAULT 0,
+    ocr_phase TEXT,
+    ocr_phase_started_at TEXT,
+    ocr_phase_done INTEGER NOT NULL DEFAULT 0,
+    ocr_phase_total INTEGER NOT NULL DEFAULT 0,
+    ocr_skipped_pages_json TEXT NOT NULL DEFAULT '[]',
     page_rotations_json TEXT NOT NULL DEFAULT '{}',
     ocr_stale_pages_json TEXT NOT NULL DEFAULT '[]',
     ocr_page_errors_json TEXT NOT NULL DEFAULT '{}',
@@ -45,6 +50,11 @@ _MUTABLE_COLUMNS = {
     "ocr_finished_at",
     "ocr_cancel_requested",
     "ocr_auto_rotate",
+    "ocr_phase",
+    "ocr_phase_started_at",
+    "ocr_phase_done",
+    "ocr_phase_total",
+    "ocr_skipped_pages_json",
     "page_rotations_json",
     "ocr_stale_pages_json",
     "ocr_page_errors_json",
@@ -144,6 +154,23 @@ class Database:
             if "ocr_auto_rotate" not in columns:
                 conn.execute(
                     "ALTER TABLE documents ADD COLUMN ocr_auto_rotate INTEGER NOT NULL DEFAULT 0"
+                )
+            if "ocr_phase" not in columns:
+                conn.execute("ALTER TABLE documents ADD COLUMN ocr_phase TEXT")
+            if "ocr_phase_started_at" not in columns:
+                conn.execute("ALTER TABLE documents ADD COLUMN ocr_phase_started_at TEXT")
+            if "ocr_phase_done" not in columns:
+                conn.execute(
+                    "ALTER TABLE documents ADD COLUMN ocr_phase_done INTEGER NOT NULL DEFAULT 0"
+                )
+            if "ocr_phase_total" not in columns:
+                conn.execute(
+                    "ALTER TABLE documents ADD COLUMN ocr_phase_total INTEGER NOT NULL DEFAULT 0"
+                )
+            if "ocr_skipped_pages_json" not in columns:
+                conn.execute(
+                    "ALTER TABLE documents ADD COLUMN ocr_skipped_pages_json "
+                    "TEXT NOT NULL DEFAULT '[]'"
                 )
             if "page_rotations_json" not in columns:
                 conn.execute(
@@ -248,10 +275,15 @@ class Database:
                     ocr_started_at = ?,
                     ocr_finished_at = NULL,
                     ocr_cancel_requested = 0,
+                    ocr_phase = 'preparing',
+                    ocr_phase_started_at = ?,
+                    ocr_phase_done = 0,
+                    ocr_phase_total = 0,
+                    ocr_skipped_pages_json = '[]',
                     updated_at = ?
                 WHERE id = ? AND ocr_status = 'queued'
                 """,
-                (now, now, document_id),
+                (now, now, now, document_id),
             )
             conn.commit()
             return cursor.rowcount > 0
@@ -367,6 +399,7 @@ class Database:
             root / "oriented.pdf",
             root / "render.pdf",
             root / "orientation.json",
+            root / "text_pages.json",
         ]:
             path.unlink(missing_ok=True)
         pages_dir = root / "ocr_pages"
@@ -390,6 +423,11 @@ class Database:
             ocr_started_at=None,
             ocr_finished_at=None,
             ocr_cancel_requested=0,
+            ocr_phase=None,
+            ocr_phase_started_at=None,
+            ocr_phase_done=0,
+            ocr_phase_total=0,
+            ocr_skipped_pages_json="[]",
             ocr_stale_pages_json="[]",
             ocr_page_errors_json="{}",
         )
