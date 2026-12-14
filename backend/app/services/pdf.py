@@ -148,6 +148,35 @@ def render_page(path: Path, page_number: int, *, dpi: int) -> fitz.Pixmap:
         document.close()
 
 
+def write_oriented_pdf(
+    source: Path,
+    target: Path,
+    page_angles: dict[int, int],
+) -> None:
+    """Copy *source* to *target*, correcting page rotation.
+
+    ``page_angles`` maps 1-based page numbers to the clockwise rotation the
+    rendered page currently appears to have. The page's ``/Rotate`` value is
+    adjusted to cancel it, so the page renders upright.
+    """
+    source_doc = open_pdf(source)
+    output = fitz.open()
+    try:
+        output.insert_pdf(source_doc)
+        for index, page in enumerate(output):
+            angle = int(page_angles.get(index + 1, 0)) % 360
+            if angle not in {90, 180, 270}:
+                continue
+            page.set_rotation((page.rotation - angle) % 360)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f"{target.stem}.tmp{target.suffix}")
+        output.save(temp, garbage=3, deflate=True)
+        temp.replace(target)
+    finally:
+        output.close()
+        source_doc.close()
+
+
 def _metadata_for(document: fitz.Document) -> dict[str, str]:
     current = document.metadata or {}
     keys = (

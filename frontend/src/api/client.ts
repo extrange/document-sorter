@@ -127,11 +127,11 @@ export const api = {
     return request<DocumentDetail>(`/documents/${encodeURIComponent(id)}`, undefined, signal);
   },
 
-  startOcr(id: string, force: boolean): Promise<DocumentDetail> {
+  startOcr(id: string, force: boolean, autoRotate: boolean): Promise<DocumentDetail> {
     return request<DocumentDetail>(`/documents/${encodeURIComponent(id)}/ocr`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ force }),
+      body: JSON.stringify({ force, auto_rotate: autoRotate }),
     });
   },
 

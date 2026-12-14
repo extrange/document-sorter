@@ -144,6 +144,7 @@ def start_ocr(
     database = _database(request)
     settings = _settings(request)
     force = bool(payload and payload.force)
+    auto_rotate = bool(payload and payload.auto_rotate)
     ocr_status = row["ocr_status"]
 
     if ocr_status in {"running", "queued"}:
@@ -154,7 +155,8 @@ def start_ocr(
             detail="OCR is already complete. Use force=true to redo.",
         )
 
-    if force:
+    mode_changed = bool(row["ocr_auto_rotate"]) != auto_rotate
+    if force or mode_changed:
         database.clear_ocr_artifacts(document_id)
     database.update(
         document_id,
@@ -163,6 +165,7 @@ def start_ocr(
         ocr_message="Queued for OCR",
         ocr_finished_at=None,
         ocr_cancel_requested=0,
+        ocr_auto_rotate=int(auto_rotate),
     )
     request.app.state.ocr_worker.enqueue(document_id)
     return document_detail(database.get(document_id), settings)
@@ -222,7 +225,7 @@ def _page_image(request: Request, document_id: str, page_number: int, *, kind: s
     if page_number < 1 or page_number > row["page_count"]:
         raise HTTPException(status_code=404, detail="Page not found.")
     paths = document_paths(settings, document_id)
-    source = paths["source"]
+    source = paths["oriented"] if paths["oriented"].exists() else paths["source"]
     if not source.exists():
         raise HTTPException(status_code=404, detail="Source PDF not found.")
     if kind == "preview":
@@ -238,7 +241,7 @@ def _page_image(request: Request, document_id: str, page_number: int, *, kind: s
     return FileResponse(
         output,
         media_type="image/jpeg",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "no-cache"},
     )
 
 

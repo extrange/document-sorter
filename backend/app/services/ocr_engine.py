@@ -229,8 +229,81 @@ class PaddleOcrEngine:
         )
 
 
+class OrientationDetector(Protocol):
+    def detect(self, image_rgb: np.ndarray, page_number: int) -> tuple[int, float]: ...
+
+
+class MockOrientationDetector:
+    """Deterministic detector for tests and mock OCR runs."""
+
+    def detect(self, image_rgb: np.ndarray, page_number: int) -> tuple[int, float]:
+        return 0, 1.0
+
+
+def _orientation_from_result(data: dict[str, Any]) -> tuple[int, float]:
+    labels = data.get("label_names")
+    scores = data.get("scores")
+    if labels is None or scores is None:
+        return 0, 0.0
+    try:
+        label = str(np.asarray(labels).reshape(-1)[0])
+        score = float(np.asarray(scores, dtype=float).reshape(-1)[0])
+        angle = int(label) % 360
+    except (TypeError, ValueError, IndexError):
+        return 0, 0.0
+    if angle not in {0, 90, 180, 270}:
+        return 0, 0.0
+    return angle, score
+
+
+class PaddleOrientationDetector:
+    """PP-LCNet document orientation classifier (0/90/180/270).
+
+    The returned angle is the clockwise rotation the page already appears to
+    have. Subtracting it from the PDF page rotation makes the page upright.
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._detector: Any | None = None
+
+    def _initialize(self) -> Any:
+        if self._detector is not None:
+            return self._detector
+        device = resolve_device(self.settings)
+        logger.info("Loading PP-LCNet_x1_0_doc_ori on %s", device)
+        from paddleocr import DocImgOrientationClassification
+
+        self._detector = DocImgOrientationClassification(
+            model_name="PP-LCNet_x1_0_doc_ori",
+            device=device,
+        )
+        return self._detector
+
+    def detect(self, image_rgb: np.ndarray, page_number: int) -> tuple[int, float]:
+        detector = self._initialize()
+        # PaddleOCR's image pipeline follows OpenCV conventions (BGR).
+        bgr = np.ascontiguousarray(image_rgb[:, :, ::-1])
+        for result in detector.predict(bgr):
+            angle, score = _orientation_from_result(_result_to_mapping(result))
+            logger.debug(
+                "Orientation page %s: %s degrees (confidence %.3f)",
+                page_number,
+                angle,
+                score,
+            )
+            return angle, score
+        return 0, 0.0
+
+
 def build_engine(settings: Settings) -> OcrEngine:
     if settings.ocr_engine.lower() in {"mock", "none", "test"}:
         logger.warning("Using mock OCR engine")
         return MockOcrEngine()
     return PaddleOcrEngine(settings)
+
+
+def build_orientation_detector(settings: Settings) -> OrientationDetector:
+    if settings.ocr_engine.lower() in {"mock", "none", "test"}:
+        return MockOrientationDetector()
+    return PaddleOrientationDetector(settings)

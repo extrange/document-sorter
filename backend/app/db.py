@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS documents (
     ocr_started_at TEXT,
     ocr_finished_at TEXT,
     ocr_cancel_requested INTEGER NOT NULL DEFAULT 0,
+    ocr_auto_rotate INTEGER NOT NULL DEFAULT 0,
     split_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -40,6 +41,7 @@ _MUTABLE_COLUMNS = {
     "ocr_started_at",
     "ocr_finished_at",
     "ocr_cancel_requested",
+    "ocr_auto_rotate",
     "split_json",
     "updated_at",
 }
@@ -75,6 +77,11 @@ class Database:
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(documents)")}
+            if "ocr_auto_rotate" not in columns:
+                conn.execute(
+                    "ALTER TABLE documents ADD COLUMN ocr_auto_rotate INTEGER NOT NULL DEFAULT 0"
+                )
             conn.commit()
 
     def create(
@@ -200,7 +207,12 @@ class Database:
 
     def clear_ocr_artifacts(self, document_id: str) -> None:
         root = self.settings.documents_dir / document_id
-        for path in [root / "ocr.pdf", root / "stripped.pdf"]:
+        for path in [
+            root / "ocr.pdf",
+            root / "stripped.pdf",
+            root / "oriented.pdf",
+            root / "orientation.json",
+        ]:
             path.unlink(missing_ok=True)
         pages_dir = root / "ocr_pages"
         if pages_dir.exists():
@@ -223,6 +235,7 @@ class Database:
             ocr_started_at=None,
             ocr_finished_at=None,
             ocr_cancel_requested=0,
+            ocr_auto_rotate=0,
         )
 
     def document_dir(self, document_id: str) -> Path:

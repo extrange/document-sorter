@@ -37,6 +37,7 @@ def test_upload_ocr_split_and_export(settings, sample_pdf: Path) -> None:
         assert document["validation"]["unassigned_pages"] == [1, 2, 3]
         assert not document["validation"]["can_export"]
         assert document["ocr"]["device"] == "cpu"
+        assert document["ocr"]["auto_rotate"] is False
 
         response = client.post(f"/api/documents/{document_id}/ocr", json={"force": False})
         assert response.status_code == 202, response.text
@@ -77,6 +78,38 @@ def test_upload_ocr_split_and_export(settings, sample_pdf: Path) -> None:
         yaml_response = client.get(f"/api/documents/{document_id}/split.yaml")
         assert yaml_response.status_code == 200
         assert "documents:" in yaml_response.text
+
+
+def test_auto_rotate_setting_is_persisted(settings, sample_pdf: Path) -> None:
+    app = create_app(settings)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/documents",
+            files={"file": ("sample.pdf", sample_pdf.read_bytes(), "application/pdf")},
+        )
+        document_id = response.json()["id"]
+
+        response = client.post(
+            f"/api/documents/{document_id}/ocr",
+            json={"force": False, "auto_rotate": True},
+        )
+        assert response.status_code == 202, response.text
+        assert response.json()["ocr"]["auto_rotate"] is True
+
+        document = _wait_for_ocr(client, document_id)
+        assert document["ocr"]["status"] == "done", document
+        assert document["ocr"]["auto_rotate"] is True
+
+        response = client.post(
+            f"/api/documents/{document_id}/ocr",
+            json={"force": True, "auto_rotate": False},
+        )
+        assert response.status_code == 202, response.text
+        assert response.json()["ocr"]["auto_rotate"] is False
+
+        document = _wait_for_ocr(client, document_id)
+        assert document["ocr"]["status"] == "done", document
+        assert document["ocr"]["auto_rotate"] is False
 
 
 def test_exclusions_and_duplicate_validation(settings, sample_pdf: Path) -> None:

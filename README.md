@@ -11,6 +11,8 @@ It has a React frontend, a FastAPI backend, and a reproducible
 1. **Upload** a scanned PDF.
 2. **Strip** the existing text layer and re-OCR every page with
    **PP-OCRv6 medium** (detection + recognition, CPU by default; GPU optional).
+   Optionally **auto-reorient** sideways or upside-down pages before OCR with the
+   PP-LCNet page-orientation classifier.
 3. **Apply an invisible, searchable text layer** and download the processed PDF.
 4. **Split** the PDF into subdocuments with a visual page workspace. Pages can be
    assigned, moved, excluded, or split at page boundaries. Coverage gaps,
@@ -215,6 +217,8 @@ Runtime data lives in `data/`:
 data/app.db
 data/documents/<id>/source.pdf
 data/documents/<id>/stripped.pdf
+data/documents/<id>/oriented.pdf       # only when auto-reorient changed pages
+data/documents/<id>/orientation.json   # per-page detected angles and confidence
 data/documents/<id>/ocr.pdf
 data/documents/<id>/ocr_pages/*.json   # resumable OCR cache
 data/documents/<id>/thumbnails/
@@ -228,22 +232,27 @@ data/documents/<id>/previews/
 All settings can be overridden with environment variables prefixed
 `DOCSORTER_`:
 
-| Variable                             | Default                | Purpose                                |
-| ------------------------------------ | ---------------------- | -------------------------------------- |
-| `DOCSORTER_DATA_DIR`                 | `<repo>/data`          | Runtime data directory                 |
-| `DOCSORTER_FRONTEND_DIST`            | `<repo>/frontend/dist` | Built frontend location                |
-| `DOCSORTER_MAX_UPLOAD_MB`            | `512`                  | Upload limit                           |
-| `DOCSORTER_OCR_ENGINE`               | `ppocrv6`              | Set to `mock` for UI development/tests |
-| `DOCSORTER_OCR_DEVICE`               | `cpu`                  | `cpu`, `gpu`, `gpu:N` or `auto`        |
-| `DOCSORTER_OCR_DPI`                  | `300`                  | Render/OCR resolution                  |
-| `DOCSORTER_OCR_TEXTLINE_ORIENTATION` | `true`                 | Enable the text-line orientation model |
-| `DOCSORTER_OCR_MIN_CONFIDENCE`       | `0.2`                  | Drop low-confidence OCR lines          |
-| `DOCSORTER_GS_TIMEOUT_SECONDS`       | `1800`                 | Ghostscript timeout                    |
+| Variable                                   | Default                | Purpose                                |
+| ------------------------------------------ | ---------------------- | -------------------------------------- |
+| `DOCSORTER_DATA_DIR`                       | `<repo>/data`          | Runtime data directory                 |
+| `DOCSORTER_FRONTEND_DIST`                  | `<repo>/frontend/dist` | Built frontend location                |
+| `DOCSORTER_MAX_UPLOAD_MB`                  | `512`                  | Upload limit                           |
+| `DOCSORTER_OCR_ENGINE`                     | `ppocrv6`              | Set to `mock` for UI development/tests |
+| `DOCSORTER_OCR_DEVICE`                     | `cpu`                  | `cpu`, `gpu`, `gpu:N` or `auto`        |
+| `DOCSORTER_OCR_DPI`                        | `300`                  | Render/OCR resolution                  |
+| `DOCSORTER_OCR_TEXTLINE_ORIENTATION`       | `true`                 | Enable the text-line orientation model |
+| `DOCSORTER_OCR_MIN_CONFIDENCE`             | `0.2`                  | Drop low-confidence OCR lines          |
+| `DOCSORTER_OCR_ORIENTATION_DPI`            | `150`                  | Page render resolution for orientation |
+| `DOCSORTER_OCR_ORIENTATION_MIN_CONFIDENCE` | `0.9`                  | Rotate only above this confidence      |
+| `DOCSORTER_GS_TIMEOUT_SECONDS`             | `1800`                 | Ghostscript timeout                    |
 
 ## Notes and limitations
 
 - Splits are at page boundaries only. A subdocument cannot start halfway down a
   page.
+- Auto-reorient is opt-in per OCR run and conservative: the PP-LCNet classifier
+  only corrects 90°/180°/270° turns, and low-confidence pages are left as
+  scanned. It does not deskew slightly crooked scans.
 - OCR is optimized for scanned pages; the source PDF is always kept intact.
 - The runtime is pinned to PaddlePaddle 3.2.2: 3.3.x has a oneDNN/PIR
   regression that crashes PP-OCRv6 inference on CPU. The optional GPU build uses

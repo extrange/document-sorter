@@ -16,6 +16,7 @@ import {
   LoaderCircle,
   Play,
   RotateCcw,
+  RotateCw,
   ScanText,
   Timer,
   X,
@@ -47,6 +48,44 @@ function progressPercent(ocr: OcrInfo): number {
   return Math.max(0, Math.min(100, Math.round(ocr.progress * 100)));
 }
 
+function AutoRotateToggle({
+  checked,
+  onChange,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <label
+      className={cn(
+        "flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 transition-colors",
+        checked ? "border-[#a8d8cf] bg-[#f0f8f4]" : "border-line-soft bg-surface-muted",
+        disabled && "cursor-not-allowed opacity-60",
+      )}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+        disabled={disabled}
+        className="mt-0.5 size-3.5 shrink-0 accent-[#0f766e]"
+      />
+      <span className="min-w-0">
+        <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-ink">
+          <RotateCw className="size-3.5 text-accent" />
+          Auto-reorient pages
+        </span>
+        <span className="mt-0.5 block text-[10.5px] leading-4 text-ink-soft">
+          Detect sideways or upside-down pages and turn them upright before OCR. Conservative:
+          low-confidence pages are left as scanned.
+        </span>
+      </span>
+    </label>
+  );
+}
+
 function elapsedSeconds(ocr: OcrInfo, now: number): number | null {
   if (ocr.status === "queued") return null;
   if (!ocr.started_at) return null;
@@ -67,6 +106,7 @@ export function OcrPage() {
   const startOcr = useStartOcr();
   const cancelOcr = useCancelOcr();
   const [confirmRun, setConfirmRun] = useState(false);
+  const [autoRotate, setAutoRotate] = useState<boolean | null>(null);
   const document = query.data;
   const ocr = document?.ocr;
   const active = ocr ? isOcrActive(ocr.status) : false;
@@ -109,14 +149,17 @@ export function OcrPage() {
   const deviceName = deviceLabel(ocr.device);
   const estimate = estimateOcrTime(ocr.page_count, ocr.device);
   const DeviceIcon = device === "gpu" ? Zap : Cpu;
+  const rotate = autoRotate ?? ocr.auto_rotate;
 
   const start = (force: boolean) => {
     startOcr.mutate(
-      { id: document.id, force },
+      { id: document.id, force, autoRotate: rotate },
       {
         onSuccess: () => {
           toast.success(force ? "OCR restarted" : "OCR started", {
-            description: "You can leave this page; the job keeps running in the background.",
+            description: rotate
+              ? "Pages are checked for orientation first; the job keeps running in the background."
+              : "You can leave this page; the job keeps running in the background.",
           });
           setConfirmRestart(false);
           setConfirmRun(false);
@@ -161,8 +204,10 @@ export function OcrPage() {
             Add a searchable text layer
           </h2>
           <p className="mt-1 max-w-2xl text-[12.5px] leading-5 text-ink-soft">
-            PP-OCRv6 medium reads all {document.page_count.toLocaleString()} pages on this machine.
-            The scanned page images stay exactly as they are.
+            PP-OCRv6 medium reads all {document.page_count.toLocaleString()} pages on this machine.{" "}
+            {rotate
+              ? "Sideways or upside-down pages are turned upright in a working copy; the original is untouched."
+              : "The scanned page images stay exactly as they are."}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -293,7 +338,11 @@ export function OcrPage() {
                   ))}
                 </div>
 
-                <div className="mt-5 flex flex-wrap items-center gap-3">
+                <div className="mt-5 max-w-xl">
+                  <AutoRotateToggle checked={rotate} onChange={setAutoRotate} disabled={busy} />
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center gap-3">
                   <Button variant="primary" size="lg" onClick={() => start(false)} disabled={busy}>
                     <Play className="size-4" />
                     {startOcr.isPending ? "Starting…" : "Start OCR"}
@@ -401,6 +450,14 @@ export function OcrPage() {
                       All {ocr.page_count.toLocaleString()} pages were processed. Download the OCR
                       PDF, or continue to split the bundle into subdocuments.
                     </p>
+                    {ocr.auto_rotate ? (
+                      <p className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-medium text-accent">
+                        <RotateCw className="size-3.5" />
+                        {ocr.message?.includes("reoriented")
+                          ? ocr.message.replace("OCR complete · ", "")
+                          : "Orientation checked; no pages needed rotating."}
+                      </p>
+                    ) : null}
                   </div>
                 </div>
 
@@ -556,6 +613,12 @@ export function OcrPage() {
                 </dt>
                 <dd className="font-medium text-ink">{deviceName}</dd>
               </div>
+              <div className="flex items-center justify-between gap-3">
+                <dt className="flex items-center gap-1.5 text-ink-soft">
+                  <RotateCw className="size-3.5 text-ink-faint" /> Reorient
+                </dt>
+                <dd className="font-medium text-ink">{ocr.auto_rotate ? "On" : "Off"}</dd>
+              </div>
             </dl>
           </div>
 
@@ -566,6 +629,7 @@ export function OcrPage() {
             <ol className="mt-3 space-y-3">
               {[
                 "The existing text layer is stripped from a working copy.",
+                ...(rotate ? ["Sideways or upside-down pages are turned upright."] : []),
                 "Pages are rendered and recognized by PP-OCRv6 medium.",
                 "A new searchable OCR PDF is assembled.",
               ].map((copy, index) => (
@@ -607,6 +671,13 @@ export function OcrPage() {
         onOpenChange={setConfirmRun}
         title="Re-run OCR from scratch?"
         description="This replaces the current OCR PDF and clears cached page data. The existing split assignments stay in place, but export will use the new OCR layer."
+        details={
+          <AutoRotateToggle
+            checked={rotate}
+            onChange={setAutoRotate}
+            disabled={startOcr.isPending}
+          />
+        }
         confirmLabel="Re-run OCR"
         onConfirm={() => start(true)}
         loading={startOcr.isPending}
@@ -618,6 +689,13 @@ export function OcrPage() {
         onOpenChange={setConfirmRestart}
         title="Start OCR over?"
         description="Cached OCR pages and the current OCR PDF will be cleared before the document is processed again. This is useful if the previous run failed partway."
+        details={
+          <AutoRotateToggle
+            checked={rotate}
+            onChange={setAutoRotate}
+            disabled={startOcr.isPending}
+          />
+        }
         confirmLabel="Start over"
         onConfirm={() => start(true)}
         loading={startOcr.isPending}

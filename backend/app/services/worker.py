@@ -7,7 +7,12 @@ from typing import Any
 
 from ..config import Settings
 from ..db import Database
-from .ocr_engine import OcrEngine, build_engine
+from .ocr_engine import (
+    OcrEngine,
+    OrientationDetector,
+    build_engine,
+    build_orientation_detector,
+)
 from .ocr_pipeline import run_ocr_job
 
 logger = logging.getLogger(__name__)
@@ -20,6 +25,7 @@ class OcrWorker:
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._thread = threading.Thread(target=self._loop, name="ocr-worker", daemon=True)
         self._engine: OcrEngine | None = None
+        self._orientation_detector: OrientationDetector | None = None
         self._started = False
 
     def start(self) -> None:
@@ -42,6 +48,11 @@ class OcrWorker:
             self._engine = build_engine(self.settings)
         return self._engine
 
+    def _get_orientation_detector(self) -> OrientationDetector:
+        if self._orientation_detector is None:
+            self._orientation_detector = build_orientation_detector(self.settings)
+        return self._orientation_detector
+
     def _loop(self) -> None:
         logger.info("OCR worker started")
         while True:
@@ -57,6 +68,7 @@ class OcrWorker:
                     settings=self.settings,
                     document_id=document_id,
                     engine=self._get_engine(),
+                    orientation_detector=self._get_orientation_detector(),
                 )
             except Exception as exc:  # pragma: no cover - defensive
                 logger.exception("Unhandled OCR worker error for %s", document_id)

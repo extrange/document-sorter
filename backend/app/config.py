@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     ocr_dpi: int = 300
     ocr_textline_orientation: bool = True
     ocr_min_confidence: float = 0.2
+    ocr_orientation_dpi: int = 150
+    ocr_orientation_min_confidence: float = 0.9
     thumb_width: int = 220
     preview_width: int = 1400
     gs_timeout_seconds: int = 1800

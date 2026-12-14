@@ -72,8 +72,9 @@ function useDocumentMutation<TVariables>(
 }
 
 export function useStartOcr() {
-  return useDocumentMutation(({ id, force }: { id: string; force: boolean }) =>
-    api.startOcr(id, force),
+  return useDocumentMutation(
+    ({ id, force, autoRotate }: { id: string; force: boolean; autoRotate: boolean }) =>
+      api.startOcr(id, force, autoRotate),
   );
 }
 

@@ -54,6 +54,7 @@ class OcrInfo(BaseModel):
     error: str | None = None
     engine: str
     device: str
+    auto_rotate: bool = False
     started_at: str | None = None
     finished_at: str | None = None
     cancel_requested: bool = False
@@ -89,6 +90,7 @@ class SplitImportResponse(BaseModel):
 
 class OcrStartRequest(BaseModel):
     force: bool = False
+    auto_rotate: bool = False
 
 
 class MessageResponse(BaseModel):

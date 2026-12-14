@@ -15,6 +15,7 @@ export interface OcrInfo {
   error: string | null;
   engine: string;
   device: string;
+  auto_rotate: boolean;
   started_at: string | null;
   finished_at: string | null;
   cancel_requested: boolean;

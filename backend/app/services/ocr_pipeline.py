@@ -11,7 +11,12 @@ import pymupdf as fitz
 from ..config import Settings
 from ..db import Database, utc_now
 from ..schemas import SplitState
-from .ocr_engine import OcrEngine, OcrPage
+from .ocr_engine import (
+    OcrEngine,
+    OcrPage,
+    OrientationDetector,
+    build_orientation_detector,
+)
 from .pdf import (
     PdfError,
     add_text_layer,
@@ -19,6 +24,7 @@ from .pdf import (
     inspect_pdf,
     open_pdf,
     strip_text_layer,
+    write_oriented_pdf,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,20 +82,179 @@ def _update_progress(
     )
 
 
+def _mark_cancelled(database: Database, document_id: str) -> None:
+    database.update(
+        document_id,
+        ocr_status="cancelled",
+        ocr_error=None,
+        ocr_message="OCR cancelled",
+        ocr_finished_at=utc_now(),
+    )
+
+
+def _clear_page_images(settings: Settings, document_id: str) -> None:
+    root = document_dir(settings, document_id)
+    for name in ("thumbnails", "previews"):
+        directory = root / name
+        if directory.exists():
+            for path in directory.glob("*"):
+                path.unlink(missing_ok=True)
+
+
+def _read_orientation(path: Path) -> dict | None:
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _orientation_ready(settings: Settings, document_id: str) -> bool:
+    folder = document_dir(settings, document_id)
+    payload = _read_orientation(folder / "orientation.json")
+    if payload is None:
+        return False
+    rotated = int(payload.get("rotated") or 0)
+    return rotated == 0 or (folder / "oriented.pdf").exists()
+
+
+def _low_confidence_count(pages: list[dict]) -> int:
+    return sum(1 for page in pages if page.get("detected_angle") and not page.get("applied"))
+
+
+def _prepare_oriented_pdf(
+    *,
+    database: Database,
+    settings: Settings,
+    document_id: str,
+    stripped: Path,
+    detector: OrientationDetector | None,
+) -> tuple[int, int] | None:
+    """Detect page orientation and build ``oriented.pdf`` when needed.
+
+    Returns ``(rotated_pages, low_confidence_pages)``, or ``None`` when the job
+    was cancelled. Orientation failures never fail the OCR job: the pages are
+    left as-is and OCR continues.
+    """
+    folder = document_dir(settings, document_id)
+    oriented = folder / "oriented.pdf"
+    orientation_path = folder / "orientation.json"
+
+    if _orientation_ready(settings, document_id):
+        payload = _read_orientation(orientation_path) or {}
+        pages = payload.get("pages") or []
+        return int(payload.get("rotated") or 0), _low_confidence_count(pages)
+
+    try:
+        classifier = detector or build_orientation_detector(settings)
+    except Exception:
+        logger.exception("Could not build the orientation detector for %s", document_id)
+        return 0, 0
+
+    pages: list[dict] = []
+    page_count = 0
+    try:
+        document = open_pdf(stripped)
+        try:
+            page_count = document.page_count
+            for index in range(page_count):
+                page_number = index + 1
+                if database.cancel_requested(document_id):
+                    return None
+                _update_progress(
+                    database,
+                    document_id,
+                    pages_done=0,
+                    message=f"Checking page orientation {page_number} of {page_count}",
+                )
+                page = document.load_page(index)
+                pixmap = page.get_pixmap(
+                    dpi=settings.ocr_orientation_dpi,
+                    alpha=False,
+                    colorspace=fitz.csRGB,
+                )
+                image = _pixmap_to_rgb_array(pixmap)
+                try:
+                    angle, score = classifier.detect(image, page_number)
+                except Exception:
+                    logger.exception(
+                        "Orientation detection failed for %s page %s", document_id, page_number
+                    )
+                    angle, score = 0, 0.0
+                applied = (
+                    angle in {90, 180, 270} and score >= settings.ocr_orientation_min_confidence
+                )
+                pages.append(
+                    {
+                        "page": page_number,
+                        "angle": angle if applied else 0,
+                        "detected_angle": angle,
+                        "score": round(float(score), 4),
+                        "applied": applied,
+                    }
+                )
+        finally:
+            document.close()
+    except Exception:
+        logger.exception("Orientation preflight failed for %s; continuing without it", document_id)
+        return 0, 0
+
+    if database.cancel_requested(document_id):
+        return None
+
+    page_angles = {int(page["page"]): int(page["angle"]) for page in pages if page["applied"]}
+    rotated = len(page_angles)
+    try:
+        if rotated:
+            write_oriented_pdf(stripped, oriented, page_angles)
+        else:
+            oriented.unlink(missing_ok=True)
+        _write_json_atomic(
+            orientation_path,
+            {
+                "dpi": settings.ocr_orientation_dpi,
+                "min_confidence": settings.ocr_orientation_min_confidence,
+                "rotated": rotated,
+                "pages": pages,
+            },
+        )
+    except Exception:
+        logger.exception("Could not write orientation artifacts for %s", document_id)
+        oriented.unlink(missing_ok=True)
+        return 0, 0
+
+    _clear_page_images(settings, document_id)
+    low_confidence = _low_confidence_count(pages)
+    logger.info(
+        "Orientation for %s: %s of %s pages reoriented, %s low-confidence pages left as-is",
+        document_id,
+        rotated,
+        page_count,
+        low_confidence,
+    )
+    return rotated, low_confidence
+
+
 def run_ocr_job(
     *,
     database: Database,
     settings: Settings,
     document_id: str,
     engine: OcrEngine,
+    orientation_detector: OrientationDetector | None = None,
 ) -> None:
     row = database.get(document_id)
     if row is None:
         return
     page_count: int = row["page_count"]
+    auto_rotate = bool(row["ocr_auto_rotate"])
+    reoriented = 0
     folder = document_dir(settings, document_id)
     source = folder / "source.pdf"
     stripped = folder / "stripped.pdf"
+    oriented = folder / "oriented.pdf"
     output = folder / "ocr.pdf"
     cache_dir = folder / "ocr_pages"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -113,6 +278,41 @@ def run_ocr_job(
         if stripped_pages != page_count:
             raise PdfError("The stripped PDF does not have the expected number of pages.")
 
+        if auto_rotate:
+            result = _prepare_oriented_pdf(
+                database=database,
+                settings=settings,
+                document_id=document_id,
+                stripped=stripped,
+                detector=orientation_detector,
+            )
+            if result is None:
+                _mark_cancelled(database, document_id)
+                return
+            reoriented, low_confidence = result
+            if reoriented:
+                _update_progress(
+                    database,
+                    document_id,
+                    pages_done=0,
+                    message=(
+                        f"Reoriented {reoriented} page{'s' if reoriented != 1 else ''}; "
+                        "starting OCR"
+                    ),
+                )
+            elif low_confidence:
+                _update_progress(
+                    database,
+                    document_id,
+                    pages_done=0,
+                    message=(
+                        f"Left {low_confidence} low-confidence page"
+                        f"{'s' if low_confidence != 1 else ''} unchanged; starting OCR"
+                    ),
+                )
+
+        render_source = oriented if auto_rotate and oriented.exists() else stripped
+
         pages_done = sum(
             1
             for page_number in range(1, page_count + 1)
@@ -126,17 +326,11 @@ def run_ocr_job(
                 message=f"Resuming OCR after page {pages_done}",
             )
 
-        document = open_pdf(stripped)
+        document = open_pdf(render_source)
         try:
             for page_number in range(1, page_count + 1):
                 if database.cancel_requested(document_id):
-                    database.update(
-                        document_id,
-                        ocr_status="cancelled",
-                        ocr_error=None,
-                        ocr_message="OCR cancelled",
-                        ocr_finished_at=utc_now(),
-                    )
+                    _mark_cancelled(database, document_id)
                     return
 
                 cache_path = page_cache_path(settings, document_id, page_number)
@@ -182,13 +376,7 @@ def run_ocr_job(
             document.close()
 
         if database.cancel_requested(document_id):
-            database.update(
-                document_id,
-                ocr_status="cancelled",
-                ocr_error=None,
-                ocr_message="OCR cancelled",
-                ocr_finished_at=utc_now(),
-            )
+            _mark_cancelled(database, document_id)
             return
 
         _update_progress(
@@ -205,7 +393,7 @@ def run_ocr_job(
             pages_data.append(cached)
 
         stats = add_text_layer(
-            stripped,
+            render_source,
             output,
             pages_data,
             title=row["original_filename"],
@@ -216,20 +404,24 @@ def run_ocr_job(
         ):
             raise PdfError("The generated PDF has no extractable OCR text.")
 
+        message = "OCR complete"
+        if reoriented:
+            message = f"OCR complete · {reoriented} page{'s' if reoriented != 1 else ''} reoriented"
         database.update(
             document_id,
             ocr_status="done",
             ocr_pages_done=page_count,
             ocr_error=None,
-            ocr_message="OCR complete",
+            ocr_message=message,
             ocr_finished_at=utc_now(),
             ocr_cancel_requested=0,
         )
         logger.info(
-            "OCR complete for %s: %s text lines inserted, %s skipped",
+            "OCR complete for %s: %s text lines inserted, %s skipped, %s pages reoriented",
             document_id,
             stats["inserted"],
             stats["skipped"],
+            reoriented,
         )
     except Exception as exc:
         logger.exception("OCR failed for %s", document_id)
