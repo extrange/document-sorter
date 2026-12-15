@@ -107,6 +107,7 @@ export function SplitPage() {
     token: number;
   }>(() => ({ page: null, token: 0 }));
   const lastSidebarSyncAtRef = useRef(0);
+  const lastSidebarSyncDocRef = useRef<string | null>(null);
   const seenSaveError = useRef<string | null>(null);
   const viewportContextRef = useRef<{ page: number | null; documentId: string | null }>({
     page: null,
@@ -227,13 +228,21 @@ export function SplitPage() {
 
   const handleSidebarScrollSettled = useCallback(
     (documentId: string) => {
+      const now = Date.now();
+      if (
+        lastSidebarSyncDocRef.current === documentId &&
+        now - lastSidebarSyncAtRef.current < 3000
+      ) {
+        return;
+      }
       if (viewportContextRef.current.documentId === documentId) return;
       const pages =
         analysis?.pagesForDocument.get(documentId) ??
         documents.find((item) => item.id === documentId)?.pages ??
         [];
       if (!pages.length) return;
-      lastSidebarSyncAtRef.current = Date.now();
+      lastSidebarSyncAtRef.current = now;
+      lastSidebarSyncDocRef.current = documentId;
       setActiveDocumentId(documentId);
       setGridScrollTarget({ page: Math.min(...pages), token: Date.now() });
     },
