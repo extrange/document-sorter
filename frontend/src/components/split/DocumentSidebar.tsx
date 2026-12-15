@@ -27,10 +27,10 @@ interface DocumentSidebarProps {
   analysis: SplitAnalysis;
   imageVersion?: string;
   selectedDocumentId?: string;
-  activeDocumentId?: string | null;
   expandedDocumentId?: string | null;
-  hoverDocumentId?: string | null;
-  hoverToken?: number;
+  highlightedDocumentId?: string | null;
+  syncDocumentId?: string | null;
+  syncToken?: number;
   onSelectDocument: (documentId: string) => void;
   onCardActivate?: (documentId: string) => void;
   onHoverDocument?: (documentId: string) => void;
@@ -52,10 +52,10 @@ export function DocumentSidebar({
   analysis,
   imageVersion,
   selectedDocumentId,
-  activeDocumentId,
   expandedDocumentId = null,
-  hoverDocumentId,
-  hoverToken = 0,
+  highlightedDocumentId,
+  syncDocumentId,
+  syncToken = 0,
   onSelectDocument,
   onCardActivate,
   onHoverDocument,
@@ -93,10 +93,9 @@ export function DocumentSidebar({
       }>
     >((rows, { document, index }) => {
       const pages = analysis.pagesForDocument.get(document.id) ?? [];
-      const expanded =
-        selectedDocumentId === document.id ||
-        activeDocumentId === document.id ||
-        expandedDocumentId === document.id;
+      // Expansion follows explicit clicks only (filter chip or card body),
+      // never hover or grid scrolling.
+      const expanded = selectedDocumentId === document.id || expandedDocumentId === document.id;
       const titleLines = titleLineCount(document.title, index, viewportWidth);
       const compactHeight = 42 + titleLines * 17 + 4;
       const height = expanded ? compactHeight + (pages.length ? 94 : 82) : compactHeight;
@@ -104,7 +103,7 @@ export function DocumentSidebar({
       const offset = previous ? previous.offset + previous.height + ROW_GAP : 0;
       return [...rows, { document, index, offset, height, expanded, pages, titleLines }];
     }, []);
-  }, [visible, analysis, selectedDocumentId, activeDocumentId, expandedDocumentId, viewportWidth]);
+  }, [visible, analysis, selectedDocumentId, expandedDocumentId, viewportWidth]);
 
   const totalHeight = metrics.length
     ? metrics[metrics.length - 1].offset + metrics[metrics.length - 1].height
@@ -153,11 +152,13 @@ export function DocumentSidebar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedDocumentId]);
 
+  // Clicking a page card in the grid syncs the panel: scroll its subdocument
+  // into view (hovering/highlighting never scrolls).
   useEffect(() => {
-    if (!hoverToken) return;
-    scrollToDocument(hoverDocumentId, false);
+    if (!syncToken) return;
+    scrollToDocument(syncDocumentId, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hoverToken]);
+  }, [syncToken]);
 
   const resetScroll = () => {
     if (listRef.current) listRef.current.scrollTop = 0;
@@ -264,8 +265,7 @@ export function DocumentSidebar({
                 expanded={metric.expanded}
                 titleLines={metric.titleLines}
                 selected={selectedDocumentId === metric.document.id}
-                active={activeDocumentId === metric.document.id}
-                hovered={hoverDocumentId === metric.document.id}
+                highlighted={highlightedDocumentId === metric.document.id}
                 imageVersion={imageVersion}
                 isFirst={metric.index === 0}
                 isLast={metric.index === documents.length - 1}
@@ -340,8 +340,7 @@ function SidebarRow({
   expanded,
   titleLines,
   selected,
-  active,
-  hovered,
+  highlighted,
   imageVersion,
   isFirst,
   isLast,
@@ -363,8 +362,7 @@ function SidebarRow({
   expanded: boolean;
   titleLines: number;
   selected: boolean;
-  active: boolean;
-  hovered: boolean;
+  highlighted: boolean;
   imageVersion?: string;
   isFirst: boolean;
   isLast: boolean;
@@ -392,8 +390,7 @@ function SidebarRow({
   const titleEditorRef = useRef<HTMLTextAreaElement>(null);
 
   // The editor only renders while the card is expanded, so it can never be
-  // stranded in a collapsed card (e.g. scrolling the grid makes another
-  // subdocument the viewed one mid-edit); re-expanding resumes the session.
+  // stranded in a collapsed card; re-expanding resumes the session.
   const showEditor = editing && expanded;
 
   useEffect(() => {
@@ -437,10 +434,8 @@ function SidebarRow({
       style={{ ...style, borderLeftColor: color.solid }}
       className={cn(
         "group absolute inset-x-0 cursor-pointer overflow-hidden rounded-lg border border-l-[3px] border-line bg-surface p-2.5 shadow-[0_1px_1px_rgb(60_50_30/0.03)] transition-[border-color,background-color]",
-        selected || active
-          ? "border-[#bfb6a4] bg-[#fcf9f1]"
-          : "hover:border-[#d2c9b8] hover:bg-[#fdfbf5]",
-        hovered && "border-[#b45309] bg-[#fdf8ec] ring-1 ring-inset ring-[#b45309]/60",
+        selected ? "border-[#bfb6a4] bg-[#fcf9f1]" : "hover:border-[#d2c9b8] hover:bg-[#fdfbf5]",
+        highlighted && "border-[#b45309] bg-[#fdf8ec] ring-1 ring-inset ring-[#b45309]/60",
       )}
     >
       <div className="flex items-start gap-2">

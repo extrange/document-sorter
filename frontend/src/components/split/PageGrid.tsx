@@ -57,7 +57,6 @@ interface PageGridProps {
   cardWidth?: number;
   anchorPage?: number | null;
   onHoverDocument?: (documentId: string | null) => void;
-  onViewportChange?: (context: { page: number | null; documentId: string | null }) => void;
   onSelectPage?: (page: number) => void;
   onSelectRangeToPage?: (page: number) => void;
   onAssignSelectedToDocument?: (documentId: string) => void;
@@ -135,14 +134,6 @@ interface ViewportState {
   bottom: number;
 }
 
-function viewportProbe(viewport: ViewportState): number {
-  const viewportHeight = Math.max(0, viewport.bottom - viewport.top);
-  const gridTopOnScreen = -viewport.top;
-  const visibleTop = Math.min(Math.max(gridTopOnScreen, 160), viewportHeight);
-  const probeOnScreen = (visibleTop + viewportHeight) / 2;
-  return viewport.top + probeOnScreen;
-}
-
 function useElementViewport(ref: RefObject<HTMLDivElement | null>): ViewportState {
   const [viewport, setViewport] = useState<ViewportState>({ width: 0, top: 0, bottom: 0 });
 
@@ -207,7 +198,6 @@ export function PageGrid({
   cardWidth = PAGE_CARD_DEFAULT_WIDTH,
   anchorPage = null,
   onHoverDocument,
-  onViewportChange,
   onSelectPage,
   onSelectRangeToPage,
   onAssignSelectedToDocument,
@@ -367,23 +357,6 @@ export function PageGrid({
     : 0;
 
   useEffect(() => {
-    if (view !== "document" || !onViewportChange || viewport.width <= 0 || !sectionMetrics.length) {
-      return;
-    }
-    const probe = viewportProbe(viewport);
-    const metric =
-      sectionMetrics.find((item) => probe >= item.offset && probe < item.offset + item.height) ??
-      sectionMetrics[sectionMetrics.length - 1];
-    const page = metric.section.pages[0] ?? null;
-    onViewportChange({
-      page,
-      documentId:
-        metric.section.owner?.id ??
-        (page != null ? (analysis.byPage.get(page)?.[0]?.id ?? null) : null),
-    });
-  }, [view, onViewportChange, viewport, sectionMetrics, analysis]);
-
-  useEffect(() => {
     if (activePage == null) {
       handledJumpRef.current = null;
       return;
@@ -441,31 +414,6 @@ export function PageGrid({
     sectionMetrics,
     metrics,
   ]);
-
-  useEffect(() => {
-    if (!onViewportChange || viewport.width <= 0) return;
-    const probe = viewportProbe(viewport);
-    if (view === "source") {
-      if (!sourcePages.length) {
-        onViewportChange({ page: null, documentId: null });
-        return;
-      }
-      const row = Math.max(
-        0,
-        Math.min(
-          Math.ceil(sourcePages.length / metrics.columns) - 1,
-          Math.floor(Math.max(0, probe) / metrics.rowPitch),
-        ),
-      );
-      const page = sourcePages[row * metrics.columns] ?? sourcePages[sourcePages.length - 1];
-      onViewportChange({
-        page,
-        documentId: analysis.byPage.get(page)?.[0]?.id ?? null,
-      });
-      return;
-    }
-    // Document-view context is reported from its section calculation below.
-  }, [onViewportChange, viewport, view, sourcePages, metrics.columns, metrics.rowPitch, analysis]);
 
   const getPageSplitState = (page: number, explicitOwner?: Segment) => {
     const owners = analysis.byPage.get(page) ?? [];

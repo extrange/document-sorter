@@ -94,14 +94,18 @@ export function SplitPage() {
       return parsePageCardWidth(null);
     }
   });
-  const [activeDocumentId, setActiveDocumentId] = useState<string | null>(null);
-  // Pointer-hover sync between the subdocument panel and the page grid: the
-  // origin panel drives scrolling/highlighting in the other one.
+  // Hover between the subdocument panel and the page grid only highlights:
+  // hovering a sidebar row highlights its pages, hovering a page card
+  // highlights its subdocument row. Neither side scrolls the other; the
+  // panel is synced (scrolled/highlighted) only by clicking a page card.
   const [hoverSync, setHoverSync] = useState<{
     documentId: string | null;
     origin: "sidebar" | "grid" | null;
+  }>({ documentId: null, origin: null });
+  const [clickedDocumentSync, setClickedDocumentSync] = useState<{
+    documentId: string | null;
     token: number;
-  }>({ documentId: null, origin: null, token: 0 });
+  }>({ documentId: null, token: 0 });
   const hoverTimerRef = useRef<number | null>(null);
   const splitterRootRef = useRef<HTMLDivElement>(null);
   const wheelZoomAccRef = useRef(0);
@@ -111,10 +115,6 @@ export function SplitPage() {
     token: 0,
   });
   const seenSaveError = useRef<string | null>(null);
-  const viewportContextRef = useRef<{ page: number | null; documentId: string | null }>({
-    page: null,
-    documentId: null,
-  });
 
   const doc = query.data;
   const pageCount = doc?.page_count ?? 0;
@@ -235,19 +235,8 @@ export function SplitPage() {
   const jumpToPage = useCallback((page: number) => {
     setView("source");
     setFilter({ kind: "all" });
-    viewportContextRef.current = { page, documentId: viewportContextRef.current.documentId };
     setJumpTarget({ page, token: Date.now() });
   }, []);
-
-  const handleViewportChange = useCallback(
-    ({ page, documentId }: { page: number | null; documentId: string | null }) => {
-      const previous = viewportContextRef.current;
-      if (previous.page === page && previous.documentId === documentId) return;
-      viewportContextRef.current = { page, documentId };
-      setActiveDocumentId(documentId);
-    },
-    [],
-  );
 
   const scheduleHoverSync = useCallback((documentId: string | null, origin: "sidebar" | "grid") => {
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
@@ -256,15 +245,13 @@ export function SplitPage() {
       // not flicker the highlight off and back on.
       hoverTimerRef.current = window.setTimeout(() => {
         setHoverSync((current) =>
-          current.origin === origin
-            ? { documentId: null, origin: null, token: current.token }
-            : current,
+          current.origin === origin ? { documentId: null, origin: null } : current,
         );
       }, 200);
       return;
     }
     hoverTimerRef.current = window.setTimeout(() => {
-      setHoverSync({ documentId, origin, token: Date.now() });
+      setHoverSync({ documentId, origin });
     }, 150);
   }, []);
 
@@ -308,6 +295,13 @@ export function SplitPage() {
       return next;
     });
     if (!range) setAnchorPage(page);
+    // Clicking a page syncs the subdocument panel to its owner: the sidebar
+    // scrolls the row into view and keeps it highlighted. Clicking does not
+    // expand the card and unassigned/excluded pages sync nothing.
+    const ownerId = analysis?.byPage.get(page)?.[0]?.id ?? null;
+    if (ownerId) {
+      setClickedDocumentSync({ documentId: ownerId, token: Date.now() });
+    }
   };
 
   const clearSelection = () => {
@@ -603,10 +597,10 @@ export function SplitPage() {
               analysis={analysis}
               imageVersion={imageVersion}
               selectedDocumentId={selectedDocumentId}
-              activeDocumentId={activeDocumentId}
               expandedDocumentId={expandedDocumentId}
-              hoverDocumentId={hoverSync.documentId}
-              hoverToken={hoverSync.origin === "grid" ? hoverSync.token : 0}
+              highlightedDocumentId={hoverSync.documentId ?? clickedDocumentSync.documentId}
+              syncDocumentId={clickedDocumentSync.documentId}
+              syncToken={clickedDocumentSync.token}
               onSelectDocument={selectDocument}
               onCardActivate={handleCardActivate}
               onHoverDocument={(documentId) => scheduleHoverSync(documentId, "sidebar")}
@@ -635,7 +629,7 @@ export function SplitPage() {
               </div>
               <p className="hidden text-[10px] text-ink-faint md:block">
                 Click to select · Shift for a range · ⌘/Ctrl to add · right-click for actions ·
-                double-click to preview · hover to locate · Ctrl+scroll to resize cards
+                double-click to preview · hover to highlight · Ctrl+scroll to resize cards
               </p>
             </div>
 
@@ -678,7 +672,6 @@ export function SplitPage() {
               cardWidth={cardWidth}
               anchorPage={anchorPage}
               onHoverDocument={(documentId) => scheduleHoverSync(documentId, "grid")}
-              onViewportChange={handleViewportChange}
               onSelectPage={selectPage}
               onSelectRangeToPage={selectRangeToPage}
               onAssignSelectedToDocument={assignSelection}

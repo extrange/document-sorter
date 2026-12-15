@@ -25,7 +25,7 @@ import {
 import { toast } from "sonner";
 import { getErrorMessage, ocrPdfUrl } from "@/api/client";
 import { useCancelOcr, useDocument, useStartOcr } from "@/api/hooks";
-import type { OcrInfo } from "@/api/types";
+import type { OcrInfo, OcrStatus } from "@/api/types";
 import { OcrStatusBadge } from "@/components/library/OcrStatusBadge";
 import { isOcrActive, statusLabel } from "@/components/library/ocrStatus";
 import { Badge } from "@/components/ui/Badge";
@@ -80,6 +80,7 @@ export function OcrPage() {
     message: string;
   } | null>(null);
   const autoStartRef = useRef<string | null>(null);
+  const previousOcrStatusRef = useRef<{ id: string; status: OcrStatus } | null>(null);
   const document = query.data;
   const ocr = document?.ocr;
   const active = ocr ? isOcrActive(ocr.status) : false;
@@ -99,6 +100,19 @@ export function OcrPage() {
       },
     );
   }, [document, ocr, startOcr, autoStartFailure]);
+
+  // Advance to the splitter as soon as OCR finishes while this page is open.
+  // Landing on an already-finished document stays put, so the download and
+  // re-run actions on the finished state remain reachable; a re-run started
+  // from here transitions queued/running -> done and advances too.
+  useEffect(() => {
+    if (!document || !ocr) return;
+    const previous = previousOcrStatusRef.current;
+    previousOcrStatusRef.current = { id: document.id, status: ocr.status };
+    if (previous?.id === document.id && previous.status !== "done" && ocr.status === "done") {
+      navigate(`/documents/${document.id}/split`, { replace: true });
+    }
+  }, [document, ocr, navigate]);
 
   if (query.isError) {
     return (
