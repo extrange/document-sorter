@@ -292,7 +292,7 @@ export function DocumentSidebar({
 function titleLineCount(title: string, index: number, listWidth: number): number {
   const text = title.trim() || `Document ${index + 1}`;
   const available = Math.max(120, listWidth - 64);
-  const charsPerLine = Math.max(12, Math.floor(available / 6.1));
+  const charsPerLine = Math.max(12, Math.floor(available / 7.3));
   return Math.min(4, Math.max(1, Math.ceil(text.length / charsPerLine)));
 }
 
