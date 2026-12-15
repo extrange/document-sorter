@@ -98,6 +98,15 @@ export function SplitPage() {
     documentId: string | null;
     token: number;
   }>({ documentId: null, token: 0 });
+  const [sidebarSync, setSidebarSync] = useState<{
+    documentId: string | null;
+    token: number;
+  }>(() => ({ documentId: null, token: 0 }));
+  const [gridScrollTarget, setGridScrollTarget] = useState<{
+    page: number | null;
+    token: number;
+  }>(() => ({ page: null, token: 0 }));
+  const lastSidebarSyncAtRef = useRef(0);
   const seenSaveError = useRef<string | null>(null);
   const viewportContextRef = useRef<{ page: number | null; documentId: string | null }>({
     page: null,
@@ -106,7 +115,7 @@ export function SplitPage() {
 
   const doc = query.data;
   const pageCount = doc?.page_count ?? 0;
-  const documents = split?.documents ?? [];
+  const documents = useMemo(() => split?.documents ?? [], [split]);
   const pageRotations = doc?.page_rotations;
   const selectedRotationBlocked = Boolean(
     doc?.page_ocr.pending_pages.some((page) => selectedPages.has(page)),
@@ -201,11 +210,34 @@ export function SplitPage() {
     ({ page, documentId }: { page: number | null; documentId: string | null }) => {
       const previous = viewportContextRef.current;
       if (previous.page === page && previous.documentId === documentId) return;
+      const previousDocumentId = previous.documentId;
       viewportContextRef.current = { page, documentId };
       setCurrentPage(page);
       setActiveDocumentId(documentId);
+      if (
+        documentId &&
+        documentId !== previousDocumentId &&
+        Date.now() - lastSidebarSyncAtRef.current > 1500
+      ) {
+        setSidebarSync((current) => ({ documentId, token: current.token + 1 }));
+      }
     },
     [],
+  );
+
+  const handleSidebarScrollSettled = useCallback(
+    (documentId: string) => {
+      if (viewportContextRef.current.documentId === documentId) return;
+      const pages =
+        analysis?.pagesForDocument.get(documentId) ??
+        documents.find((item) => item.id === documentId)?.pages ??
+        [];
+      if (!pages.length) return;
+      lastSidebarSyncAtRef.current = Date.now();
+      setActiveDocumentId(documentId);
+      setGridScrollTarget({ page: Math.min(...pages), token: Date.now() });
+    },
+    [analysis, documents],
   );
 
   const jumpToDocument = (documentId: string) => {
@@ -569,6 +601,9 @@ export function SplitPage() {
               activeDocumentId={activeDocumentId}
               focusDocumentId={sidebarFocus.documentId}
               focusToken={sidebarFocus.token}
+              syncDocumentId={sidebarSync.documentId}
+              syncToken={sidebarSync.token}
+              onListScrollSettled={handleSidebarScrollSettled}
               onSelectDocument={selectDocument}
               onAdd={addDocument}
               onRename={renameDocument}
@@ -632,6 +667,8 @@ export function SplitPage() {
               selectedPages={selectedPages}
               activePage={jumpTarget?.page ?? null}
               cardSize={cardSize}
+              scrollTargetPage={gridScrollTarget.page}
+              scrollTargetToken={gridScrollTarget.token}
               anchorPage={anchorPage}
               onViewportChange={handleViewportChange}
               onSelectPage={selectPage}
@@ -681,6 +718,9 @@ export function SplitPage() {
         activeDocumentId={activeDocumentId}
         focusDocumentId={sidebarFocus.documentId}
         focusToken={sidebarFocus.token}
+        syncDocumentId={sidebarSync.documentId}
+        syncToken={sidebarSync.token}
+        onListScrollSettled={handleSidebarScrollSettled}
         onSelectDocument={selectDocument}
         onAdd={addDocument}
         onRename={renameDocument}

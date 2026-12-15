@@ -19,6 +19,9 @@ interface DocumentSidebarProps {
   activeDocumentId?: string | null;
   focusDocumentId?: string | null;
   focusToken?: number;
+  syncDocumentId?: string | null;
+  syncToken?: number;
+  onListScrollSettled?: (documentId: string) => void;
   showHeader?: boolean;
   onSelectDocument: (documentId: string) => void;
   onAdd: () => void;
@@ -41,6 +44,9 @@ export function DocumentSidebar({
   activeDocumentId,
   focusDocumentId,
   focusToken = 0,
+  syncDocumentId,
+  syncToken = 0,
+  onListScrollSettled,
   showHeader = true,
   onSelectDocument,
   onAdd,
@@ -56,6 +62,9 @@ export function DocumentSidebar({
   const [viewportHeight, setViewportHeight] = useState(480);
   const [viewportWidth, setViewportWidth] = useState(288);
   const listRef = useRef<HTMLDivElement>(null);
+  const programmaticScrollRef = useRef(false);
+  const programmaticTimerRef = useRef<number | null>(null);
+  const userScrolledRef = useRef(false);
 
   const visible = useMemo(
     () => filterAndSortDocuments(documents, query, sort),
@@ -123,6 +132,11 @@ export function DocumentSidebar({
     const bottom = metric.offset + metric.height;
     if (!center && top >= list.scrollTop && bottom <= list.scrollTop + list.clientHeight) return;
     const nextTop = center ? top - list.clientHeight / 2 + metric.height / 2 : top - 12;
+    programmaticScrollRef.current = true;
+    if (programmaticTimerRef.current) window.clearTimeout(programmaticTimerRef.current);
+    programmaticTimerRef.current = window.setTimeout(() => {
+      programmaticScrollRef.current = false;
+    }, 350);
     list.scrollTo({ top: Math.max(0, nextTop), behavior: "auto" });
   };
 
@@ -137,6 +151,25 @@ export function DocumentSidebar({
     scrollToDocument(focusDocumentId, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusToken]);
+
+  useEffect(() => {
+    if (!syncToken) return;
+    scrollToDocument(syncDocumentId, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncToken]);
+
+  useEffect(() => {
+    if (!onListScrollSettled || !userScrolledRef.current || programmaticScrollRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (programmaticScrollRef.current) return;
+      const probe = scrollTop + viewportHeight * 0.35;
+      const metric =
+        metrics.find((item) => probe >= item.offset && probe < item.offset + item.height) ??
+        metrics[metrics.length - 1];
+      if (metric) onListScrollSettled(metric.document.id);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [scrollTop, viewportHeight, metrics, onListScrollSettled]);
 
   const resetScroll = () => {
     if (listRef.current) listRef.current.scrollTop = 0;
@@ -216,7 +249,10 @@ export function DocumentSidebar({
 
       <div
         ref={listRef}
-        onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+        onScroll={(event) => {
+          if (!programmaticScrollRef.current) userScrolledRef.current = true;
+          setScrollTop(event.currentTarget.scrollTop);
+        }}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1"
         aria-label="Subdocuments"
       >

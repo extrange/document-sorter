@@ -15,6 +15,9 @@ interface DocumentDrawerProps {
   activeDocumentId?: string | null;
   focusDocumentId?: string | null;
   focusToken?: number;
+  syncDocumentId?: string | null;
+  syncToken?: number;
+  onListScrollSettled?: (documentId: string) => void;
   onSelectDocument: (documentId: string) => void;
   onAdd: () => void;
   onRename: (documentId: string, title: string) => void;
@@ -39,6 +42,9 @@ export function DocumentDrawer({
   activeDocumentId,
   focusDocumentId,
   focusToken,
+  syncDocumentId,
+  syncToken,
+  onListScrollSettled,
   onSelectDocument,
   onAdd,
   onRename,
@@ -80,6 +86,9 @@ export function DocumentDrawer({
               activeDocumentId={activeDocumentId}
               focusDocumentId={focusDocumentId}
               focusToken={focusToken}
+              syncDocumentId={syncDocumentId}
+              syncToken={syncToken}
+              onListScrollSettled={onListScrollSettled}
               showHeader={false}
               onSelectDocument={(nextId) => {
                 onSelectDocument(nextId);
