@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -31,6 +39,8 @@ interface DocumentSidebarProps {
   highlightedDocumentId?: string | null;
   syncDocumentId?: string | null;
   syncToken?: number;
+  draggedPages?: number[] | null;
+  onDropPages?: (pages: number[], documentId: string) => void;
   onSelectDocument: (documentId: string) => void;
   onCardActivate?: (documentId: string) => void;
   onHoverDocument?: (documentId: string) => void;
@@ -46,6 +56,19 @@ interface DocumentSidebarProps {
 const ROW_GAP = 8;
 const OVERSCAN_PX = 640;
 
+function parseDraggedPages(event: DragEvent<HTMLDivElement>): number[] | null {
+  try {
+    const raw = event.dataTransfer.getData("application/x-document-sorter-pages");
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const pages = parsed.filter((page): page is number => typeof page === "number");
+    return pages.length ? pages : null;
+  } catch {
+    return null;
+  }
+}
+
 export function DocumentSidebar({
   documentId,
   documents,
@@ -56,6 +79,8 @@ export function DocumentSidebar({
   highlightedDocumentId,
   syncDocumentId,
   syncToken = 0,
+  draggedPages = null,
+  onDropPages,
   onSelectDocument,
   onCardActivate,
   onHoverDocument,
@@ -74,6 +99,14 @@ export function DocumentSidebar({
   const [viewportWidth, setViewportWidth] = useState(288);
   const listRef = useRef<HTMLDivElement>(null);
   const lastHoverPosRef = useRef<PointerPosition | null>(null);
+  const [dropDocumentId, setDropDocumentId] = useState<string | null>(null);
+
+  const handleRowDrop = (documentId: string, event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDropDocumentId(null);
+    const pages = parseDraggedPages(event) ?? draggedPages ?? [];
+    if (pages.length) onDropPages?.(pages, documentId);
+  };
 
   const visible = useMemo(
     () => filterAndSortDocuments(documents, query, sort),
@@ -266,6 +299,8 @@ export function DocumentSidebar({
                 titleLines={metric.titleLines}
                 selected={selectedDocumentId === metric.document.id}
                 highlighted={highlightedDocumentId === metric.document.id}
+                isDropTarget={draggedPages != null && dropDocumentId === metric.document.id}
+                dragPageCount={draggedPages?.length ?? null}
                 imageVersion={imageVersion}
                 isFirst={metric.index === 0}
                 isLast={metric.index === documents.length - 1}
@@ -274,6 +309,11 @@ export function DocumentSidebar({
                 onCardActivate={onCardActivate}
                 onRowHover={handleRowHover}
                 onRowLeave={() => onLeaveDocument?.()}
+                onRowDragOver={(documentId) => setDropDocumentId(documentId)}
+                onRowDragLeave={(documentId) =>
+                  setDropDocumentId((current) => (current === documentId ? null : current))
+                }
+                onRowDrop={handleRowDrop}
                 onRename={onRename}
                 onMerge={onMerge}
                 onMove={onMove}
@@ -341,6 +381,8 @@ function SidebarRow({
   titleLines,
   selected,
   highlighted,
+  isDropTarget,
+  dragPageCount,
   imageVersion,
   isFirst,
   isLast,
@@ -349,6 +391,9 @@ function SidebarRow({
   onCardActivate,
   onRowHover,
   onRowLeave,
+  onRowDragOver,
+  onRowDragLeave,
+  onRowDrop,
   onRename,
   onMerge,
   onMove,
@@ -363,6 +408,8 @@ function SidebarRow({
   titleLines: number;
   selected: boolean;
   highlighted: boolean;
+  isDropTarget: boolean;
+  dragPageCount: number | null;
   imageVersion?: string;
   isFirst: boolean;
   isLast: boolean;
@@ -371,6 +418,9 @@ function SidebarRow({
   onCardActivate?: (documentId: string) => void;
   onRowHover: (event: MouseEvent<HTMLDivElement>, documentId: string) => void;
   onRowLeave: () => void;
+  onRowDragOver: (documentId: string) => void;
+  onRowDragLeave: (documentId: string) => void;
+  onRowDrop: (documentId: string, event: DragEvent<HTMLDivElement>) => void;
   onRename: (documentId: string, title: string) => void;
   onMerge: (documentId: string) => void;
   onMove: (documentId: string, direction: -1 | 1) => void;
@@ -431,11 +481,35 @@ function SidebarRow({
       }}
       onMouseEnter={(event) => onRowHover(event, document.id)}
       onMouseLeave={onRowLeave}
-      style={{ ...style, borderLeftColor: color.solid }}
+      onDragOver={(event) => {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        onRowDragOver(document.id);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          onRowDragLeave(document.id);
+        }
+      }}
+      onDrop={(event) => onRowDrop(document.id, event)}
+      style={{
+        ...style,
+        borderLeftColor: color.solid,
+        // Highlighted (or drag-hovered) rows take their own segment color
+        // (outline + tint + dropshadow) instead of generic amber.
+        ...(highlighted || isDropTarget
+          ? {
+              borderTopColor: color.solid,
+              borderRightColor: color.solid,
+              borderBottomColor: color.solid,
+              backgroundColor: color.soft,
+              boxShadow: `inset 0 0 0 1px ${color.solid}, 0 4px 12px -4px ${color.solid}80`,
+            }
+          : null),
+      }}
       className={cn(
         "group absolute inset-x-0 cursor-pointer overflow-hidden rounded-lg border border-l-[3px] border-line bg-surface p-2.5 shadow-[0_1px_1px_rgb(60_50_30/0.03)] transition-[border-color,background-color]",
         selected ? "border-[#bfb6a4] bg-[#fcf9f1]" : "hover:border-[#d2c9b8] hover:bg-[#fdfbf5]",
-        highlighted && "border-[#b45309] bg-[#fdf8ec] ring-1 ring-inset ring-[#b45309]/60",
       )}
     >
       <div className="flex items-start gap-2">
@@ -495,6 +569,14 @@ function SidebarRow({
           <Badge tone="warn" className="shrink-0 px-1.5 py-0 text-[9px]">
             Empty
           </Badge>
+        ) : null}
+        {isDropTarget && dragPageCount ? (
+          <span
+            className="shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold text-white"
+            style={{ backgroundColor: color.solid }}
+          >
+            Drop to assign {dragPageCount} {dragPageCount === 1 ? "page" : "pages"}
+          </span>
         ) : null}
         <span className="shrink-0 rounded-full bg-paper-deep px-1.5 py-0.5 text-[9.5px] font-medium tabular-nums text-ink-soft">
           {pages.length}

@@ -4,7 +4,9 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type DragEvent,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -20,7 +22,6 @@ import {
   Plus,
   RotateCcw,
   RotateCw,
-  Scissors,
   TriangleAlert,
   Undo2,
 } from "lucide-react";
@@ -34,7 +35,7 @@ import {
 } from "@/components/split/types";
 import { Thumbnail } from "@/components/ui/Thumbnail";
 import { Tooltip } from "@/components/ui/Tooltip";
-import { DANGER_COLOR, EXCLUDED_COLOR, segmentColor } from "@/lib/colors";
+import { DANGER_COLOR, EXCLUDED_COLOR, SELECTION_COLOR, segmentColor } from "@/lib/colors";
 import { hasRealPointerMovement, type PointerPosition } from "@/lib/pointerHover";
 import type { SplitAnalysis } from "@/lib/split";
 import { cn, formatCompactRanges } from "@/lib/utils";
@@ -51,14 +52,15 @@ interface PageGridProps {
   filter: SplitFilter;
   selectedPages: Set<number>;
   activePage: number | null;
-  highlightedDocumentId?: string | null;
+  highlightedDocumentIds?: ReadonlySet<string>;
   scrollTargetPage?: number | null;
   scrollTargetToken?: number;
   cardWidth?: number;
-  anchorPage?: number | null;
   onHoverDocument?: (documentId: string | null) => void;
+  onPageDragStart?: (pages: number[]) => void;
+  onPageDragEnd?: () => void;
+  onTogglePage: (page: number) => void;
   onSelectPage?: (page: number) => void;
-  onSelectRangeToPage?: (page: number) => void;
   onAssignSelectedToDocument?: (documentId: string) => void;
   onMoveSelectedToNewDocument?: () => void;
   onExcludeSelectedPages?: () => void;
@@ -67,12 +69,12 @@ interface PageGridProps {
   onRestorePages?: (pages: number[]) => void;
   onPageClick: (page: number, event: MouseEvent<HTMLButtonElement>) => void;
   onPreview: (page: number) => void;
-  onSplit: (documentId: string, page: number) => void;
   onRestore: (page: number) => void;
   onShowAll: () => void;
 }
 
 const EMPTY_HIGHLIGHT_SET: ReadonlySet<number> = new Set();
+const EMPTY_DOCUMENT_ID_SET: ReadonlySet<string> = new Set();
 const GRID_GAP = 10;
 const SECTION_GAP = 24;
 const SECTION_HEADER_HEIGHT = 36;
@@ -112,7 +114,6 @@ interface PageContextMenuState {
   x: number;
   y: number;
   pages: number[];
-  splitDocumentId: string | null;
   ownerLabel: string;
 }
 
@@ -192,14 +193,15 @@ export function PageGrid({
   filter,
   selectedPages,
   activePage,
-  highlightedDocumentId = null,
+  highlightedDocumentIds = EMPTY_DOCUMENT_ID_SET,
   scrollTargetPage = null,
   scrollTargetToken = 0,
   cardWidth = PAGE_CARD_DEFAULT_WIDTH,
-  anchorPage = null,
   onHoverDocument,
+  onPageDragStart,
+  onPageDragEnd,
+  onTogglePage,
   onSelectPage,
-  onSelectRangeToPage,
   onAssignSelectedToDocument,
   onMoveSelectedToNewDocument,
   onExcludeSelectedPages,
@@ -208,7 +210,6 @@ export function PageGrid({
   onRestorePages,
   onPageClick,
   onPreview,
-  onSplit,
   onRestore,
   onShowAll,
 }: PageGridProps) {
@@ -217,6 +218,9 @@ export function PageGrid({
   const handledJumpRef = useRef<number | null>(null);
   const handledScrollTokenRef = useRef(0);
   const lastHoverPosRef = useRef<PointerPosition | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ page: number; x: number; y: number } | null>(null);
+  const suppressedClickPageRef = useRef<number | null>(null);
   const [contextMenu, setContextMenu] = useState<PageContextMenuState | null>(null);
   const [contextAssignOpen, setContextAssignOpen] = useState(false);
   const [contextAssignQuery, setContextAssignQuery] = useState("");
@@ -239,13 +243,15 @@ export function PageGrid({
     () => (view === "source" ? resolveSourcePages(filter, documents, analysis, pageCount) : []),
     [view, filter, documents, analysis, pageCount],
   );
-  const highlightedPages = useMemo<ReadonlySet<number>>(
-    () =>
-      highlightedDocumentId
-        ? new Set(analysis.pagesForDocument.get(highlightedDocumentId) ?? [])
-        : EMPTY_HIGHLIGHT_SET,
-    [highlightedDocumentId, analysis],
-  );
+  const selectionMode = selectedPages.size > 0;
+  const highlightedPages = useMemo<ReadonlySet<number>>(() => {
+    if (!highlightedDocumentIds.size) return EMPTY_HIGHLIGHT_SET;
+    const pages = new Set<number>();
+    for (const documentId of highlightedDocumentIds) {
+      for (const page of analysis.pagesForDocument.get(documentId) ?? []) pages.add(page);
+    }
+    return pages;
+  }, [highlightedDocumentIds, analysis]);
   // Serve a thumbnail bucket matched to the rendered card size (and display
   // density) so large cards stay crisp without paying for big images at
   // small card sizes.
@@ -263,6 +269,73 @@ export function PageGrid({
     }
     onHoverDocument?.(ownerId);
   };
+  const handleCardDragStart = (event: DragEvent<HTMLDivElement>, page: number) => {
+    // Dragging an unselected card adds it to the selection (entering
+    // selection mode if needed) and drags the whole selection; dragging a
+    // selected card drags the selection as-is.
+    clearLongPressTimer();
+    const pages = selectedPages.has(page)
+      ? [...selectedPages].sort((a, b) => a - b)
+      : [...selectedPages, page].sort((a, b) => a - b);
+    if (!selectedPages.has(page)) onTogglePage(page);
+    event.dataTransfer.setData("application/x-document-sorter-pages", JSON.stringify(pages));
+    event.dataTransfer.setData(
+      "text/plain",
+      pages.length === 1 ? `Page ${page}` : `${pages.length} pages`,
+    );
+    event.dataTransfer.effectAllowed = "move";
+    // Compact count-chip drag ghost (a full card snapshot is huge at large
+    // card sizes); removed next frame once the browser has captured it.
+    const ghost = document.createElement("div");
+    ghost.textContent = pages.length === 1 ? `Page ${page}` : `${pages.length} pages`;
+    ghost.style.cssText =
+      "position:fixed;top:-100px;left:-100px;padding:6px 12px;border-radius:999px;background:#202b26;color:#f7f4ea;font:600 13px system-ui,sans-serif;border:1px solid #526059;box-shadow:0 10px 24px -8px rgb(0 0 0 / 0.45);white-space:nowrap";
+    document.body.appendChild(ghost);
+    event.dataTransfer.setDragImage(ghost, 24, 16);
+    requestAnimationFrame(() => ghost.remove());
+    onPageDragStart?.(pages);
+  };
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  };
+  // Touch/pen long-press toggles selection (the touch equivalent of the
+  // hover check circle). Mouse is excluded: right-click and drag own it.
+  // Moving >10px or releasing early cancels, so normal scrolling is intact;
+  // the click synthesized after a fired long-press is suppressed by page.
+  const handleCardPointerDown = (event: ReactPointerEvent<HTMLDivElement>, page: number) => {
+    if (event.pointerType === "mouse") return;
+    if ((event.target as HTMLElement).closest("[data-hover-action]")) return;
+    clearLongPressTimer();
+    longPressStartRef.current = { page, x: event.clientX, y: event.clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      longPressStartRef.current = null;
+      suppressedClickPageRef.current = page;
+      onTogglePage(page);
+    }, 500);
+  };
+  const handleCardPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const start = longPressStartRef.current;
+    if (!start) return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) {
+      clearLongPressTimer();
+    }
+  };
+  const consumeSuppressedClick = (page: number): boolean => {
+    if (suppressedClickPageRef.current !== page) return false;
+    suppressedClickPageRef.current = null;
+    return true;
+  };
+  useEffect(
+    () => () => {
+      if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    },
+    [],
+  );
   const sections = useMemo<GridSection[]>(() => {
     const next: GridSection[] = [];
     if (filter.kind === "missing" || filter.kind === "duplicates" || filter.kind === "excluded") {
@@ -415,23 +488,6 @@ export function PageGrid({
     metrics,
   ]);
 
-  const getPageSplitState = (page: number, explicitOwner?: Segment) => {
-    const owners = analysis.byPage.get(page) ?? [];
-    const duplicate = analysis.duplicateSet.has(page);
-    const splitOwner = explicitOwner ?? (owners.length === 1 ? owners[0] : null);
-    const splitPages = splitOwner?.pages ?? [];
-    const firstPage = splitPages.length ? Math.min(...splitPages) : 0;
-    const lastPage = splitPages.length ? Math.max(...splitPages) : 0;
-    const canSplit = Boolean(
-      splitOwner &&
-      splitPages.includes(page) &&
-      page > firstPage &&
-      page <= lastPage &&
-      (!duplicate || Boolean(explicitOwner)),
-    );
-    return { owners, duplicate, splitOwner, canSplit };
-  };
-
   const openContextMenu = (
     event: MouseEvent<HTMLDivElement>,
     page: number,
@@ -440,7 +496,7 @@ export function PageGrid({
     event.preventDefault();
     event.stopPropagation();
     if (!selectedPages.has(page)) onSelectPage?.(page);
-    const { owners, splitOwner, canSplit } = getPageSplitState(page, explicitOwner);
+    const owners = analysis.byPage.get(page) ?? [];
     const ownerLabel =
       explicitOwner?.title ||
       (owners.length
@@ -458,7 +514,6 @@ export function PageGrid({
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8)),
       y: Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8)),
       pages,
-      splitDocumentId: canSplit ? (splitOwner?.id ?? null) : null,
       ownerLabel: analysis.excludedSet.has(page) ? "Excluded" : ownerLabel,
     });
   };
@@ -530,30 +585,6 @@ export function PageGrid({
               icon={<Expand className="size-3.5" />}
               label="Preview page"
               onClick={() => runContextAction(() => onPreview(contextMenu.page))}
-            />
-            {contextMenu.splitDocumentId ? (
-              <ContextMenuItem
-                icon={<Scissors className="size-3.5" />}
-                label="Split here — new document"
-                onClick={() =>
-                  runContextAction(() => {
-                    if (contextMenu.splitDocumentId)
-                      onSplit(contextMenu.splitDocumentId, contextMenu.page);
-                  })
-                }
-              />
-            ) : null}
-            <ContextMenuItem
-              icon={<Check className="size-3.5" />}
-              label={
-                anchorPage != null && anchorPage !== contextMenu.page
-                  ? `Select pages ${anchorPage}–${contextMenu.page}`
-                  : "Select range to here"
-              }
-              disabled={
-                anchorPage == null || anchorPage === contextMenu.page || !onSelectRangeToPage
-              }
-              onClick={() => runContextAction(() => onSelectRangeToPage?.(contextMenu.page))}
             />
           </div>
           <div className="border-t border-line-soft py-1">
@@ -726,12 +757,10 @@ export function PageGrid({
     const isActive = activePage === page;
     const highlighted =
       highlightedPages.has(page) &&
-      (!explicitOwner || !highlightedDocumentId || explicitOwner.id === highlightedDocumentId);
+      (!explicitOwner || highlightedDocumentIds.has(explicitOwner.id));
     const hoverOwnerId = explicitOwner?.id ?? owners[0]?.id ?? null;
     const pageOcrPending = pageOcr.pending_pages.includes(page);
     const pageOcrError = pageOcr.errors[String(page)];
-
-    const { splitOwner, canSplit } = getPageSplitState(page, explicitOwner);
 
     const footerOwner = explicitOwner ?? owners[0];
     const footerTitle = footerOwner?.title?.trim()
@@ -750,17 +779,29 @@ export function PageGrid({
         ? "Excluded from output"
         : "Not assigned to any document";
 
+    // Membership (highlighted) is carried outside the card: segment border
+    // + soft tint + outer glow. Selection is carried by geometry instead of
+    // a ring: the preview shrinks by a 6px margin into a subtle accent mat
+    // (card background) with a check badge, so the two states never compete
+    // as outlines. Duplicate/conflict pages keep the danger border.
+    const membershipSolid = highlighted ? (color?.solid ?? "#d97706") : null;
+    const selectionMatFill = `color-mix(in srgb, ${SELECTION_COLOR} 16%, var(--color-surface))`;
     const borderColor = selected
-      ? "#0f766e"
+      ? highlighted && !conflict && !duplicate
+        ? (color?.solid ?? SELECTION_COLOR)
+        : SELECTION_COLOR
       : conflict || duplicate
         ? DANGER_COLOR
         : highlighted
-          ? "#d97706"
+          ? (color?.solid ?? "#d97706")
           : missing
             ? "#ded8ca"
             : excluded
               ? EXCLUDED_COLOR
-              : color?.border || "#ded8ca";
+              : (color?.border ?? "#ded8ca");
+    const highlightShadow = membershipSolid
+      ? `0 0 0 1px ${membershipSolid}59, 0 10px 22px -8px ${membershipSolid}80`
+      : undefined;
 
     const id = view === "source" ? `page-${page}` : `page-${explicitOwner?.id ?? "all"}-${page}`;
 
@@ -770,27 +811,47 @@ export function PageGrid({
         id={id}
         title={`Page ${page} · ${ownersTitle}`}
         className={cn(
-          "group relative h-full scroll-mt-56 rounded-lg border bg-surface p-1.5 shadow-[0_1px_1px_rgb(60_50_30/0.05),0_3px_7px_-4px_rgb(60_50_30/0.18)] transition-[box-shadow,transform,border-color] duration-150 hover:-translate-y-px hover:shadow-[0_2px_3px_rgb(60_50_30/0.06),0_10px_18px_-10px_rgb(60_50_30/0.3)]",
+          "group relative h-full scroll-mt-56 rounded-lg border bg-surface p-1.5 shadow-[0_1px_1px_rgb(60_50_30/0.05),0_3px_7px_-4px_rgb(60_50_30/0.18)] transition-[box-shadow,transform,border-color,background-color] duration-150 hover:-translate-y-px hover:shadow-[0_2px_3px_rgb(60_50_30/0.06),0_10px_18px_-10px_rgb(60_50_30/0.3)]",
           positionStyle && "absolute",
-          selected && "ring-2 ring-accent ring-offset-2 ring-offset-paper",
           isActive && !selected && "ring-2 ring-[#b45309] ring-offset-2 ring-offset-paper",
-          highlighted && !selected && "bg-[#fdf6e3] ring-1 ring-inset ring-[#d97706]/70",
           duplicate && !selected && "bg-[#fffaf8]",
         )}
-        style={{ borderColor, ...positionStyle }}
+        style={{
+          borderColor,
+          ...(membershipSolid
+            ? {
+                backgroundColor: selected ? selectionMatFill : (color?.soft ?? "#fdf6e3"),
+                boxShadow: highlightShadow,
+              }
+            : selected
+              ? { backgroundColor: selectionMatFill }
+              : null),
+          ...positionStyle,
+        }}
+        draggable
+        onDragStart={(event) => handleCardDragStart(event, page)}
+        onDragEnd={() => onPageDragEnd?.()}
+        onPointerDown={(event) => handleCardPointerDown(event, page)}
+        onPointerMove={handleCardPointerMove}
+        onPointerUp={clearLongPressTimer}
+        onPointerCancel={clearLongPressTimer}
         onMouseEnter={(event) => handleCardHover(event, hoverOwnerId)}
         onMouseLeave={() => onHoverDocument?.(null)}
         onContextMenu={(event) => openContextMenu(event, page, explicitOwner)}
       >
         <button
           type="button"
-          aria-pressed={selected}
-          aria-label={`Page ${page}, ${ownersTitle}${excluded ? ", excluded" : ""}${duplicate ? ", in multiple documents" : ""}`}
-          onClick={(event) => onPageClick(page, event)}
-          onDoubleClick={() => onPreview(page)}
+          aria-label={`Preview page ${page}, ${ownersTitle}${excluded ? ", excluded" : ""}${duplicate ? ", in multiple documents" : ""}`}
+          onClick={(event) => {
+            if (consumeSuppressedClick(page)) return;
+            onPageClick(page, event);
+          }}
           className="flex h-full w-full flex-col rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
-          <div className="relative aspect-[8.5/11] shrink-0 overflow-hidden rounded-[4px] border border-[#e6e0d4] bg-[#f3efe5]">
+          <div
+            className="relative aspect-[8.5/11] shrink-0 overflow-hidden rounded-[4px] border border-[#e6e0d4] bg-[#f3efe5] transition-[margin] duration-150"
+            style={{ margin: selected ? 6 : 0 }}
+          >
             <Thumbnail
               documentId={documentId}
               page={page}
@@ -808,12 +869,14 @@ export function PageGrid({
               <div className="pointer-events-none absolute inset-0 bg-[#e8e2d5]/20" />
             ) : null}
 
-            <span
-              className="absolute left-1.5 top-1.5 inline-flex min-w-6 items-center justify-center rounded-[3px] border border-[#2d3631]/20 bg-[#25302b]/88 px-1.5 py-0.5 font-semibold tabular-nums text-[#faf7ee] shadow-sm backdrop-blur-[1px]"
-              style={{ fontSize: badgeFontSize }}
-            >
-              {page}
-            </span>
+            {selectionMode ? null : (
+              <span
+                className="absolute left-1.5 top-1.5 inline-flex min-w-6 items-center justify-center rounded-[3px] border border-[#2d3631]/20 bg-[#25302b]/88 px-1.5 py-0.5 font-semibold tabular-nums text-[#faf7ee] shadow-sm backdrop-blur-[1px]"
+                style={{ fontSize: badgeFontSize }}
+              >
+                {page}
+              </span>
+            )}
 
             <div className="pointer-events-none absolute bottom-1.5 left-1.5 right-1.5 flex flex-wrap items-end gap-1">
               {conflict ? (
@@ -888,52 +951,23 @@ export function PageGrid({
           </div>
         </button>
 
-        <div className="absolute right-1.5 top-1.5 flex gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
-          <Tooltip content="Preview page">
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onPreview(page);
-              }}
-              aria-label={`Preview page ${page}`}
-              className={cn(
-                "grid place-items-center rounded border border-[#d4ccbc] bg-surface/95 text-ink-soft shadow-sm backdrop-blur-[2px] transition-colors hover:bg-surface hover:text-ink",
-                actionClass,
-              )}
-            >
-              <Expand className={actionIconClass} />
-            </button>
-          </Tooltip>
-          {canSplit && splitOwner ? (
-            <Tooltip content="Split here — start a new document">
-              <button
-                type="button"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onSplit(splitOwner.id, page);
-                }}
-                aria-label={`Split document at page ${page}`}
-                className={cn(
-                  "grid place-items-center rounded border border-[#d4ccbc] bg-surface/95 text-ink-soft shadow-sm backdrop-blur-[2px] transition-colors hover:bg-surface hover:text-accent",
-                  actionClass,
-                )}
-              >
-                <Scissors className={actionIconClass} />
-              </button>
-            </Tooltip>
-          ) : null}
+        <div
+          className="absolute z-20 flex gap-1 transition-all duration-150"
+          style={{ top: selected ? 18 : 12, right: selected ? 18 : 12 }}
+        >
           {excluded ? (
             <Tooltip content="Restore page">
               <button
                 type="button"
+                data-hover-action
                 onClick={(event) => {
                   event.stopPropagation();
                   onRestore(page);
                 }}
+                onDragStart={(event) => event.stopPropagation()}
                 aria-label={`Restore page ${page}`}
                 className={cn(
-                  "grid place-items-center rounded border border-[#d4ccbc] bg-surface/95 text-ink-soft shadow-sm backdrop-blur-[2px] transition-colors hover:bg-surface hover:text-accent",
+                  "grid place-items-center rounded border border-[#d4ccbc] bg-surface/95 text-ink-soft opacity-0 shadow-sm backdrop-blur-[2px] transition-all duration-150 hover:bg-surface hover:text-accent group-hover:opacity-100 group-focus-within:opacity-100",
                   actionClass,
                 )}
               >
@@ -941,6 +975,32 @@ export function PageGrid({
               </button>
             </Tooltip>
           ) : null}
+          <Tooltip content={selected ? "Deselect page" : "Select page"}>
+            <button
+              type="button"
+              data-hover-action
+              aria-pressed={selected}
+              aria-label={selected ? `Deselect page ${page}` : `Select page ${page}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (consumeSuppressedClick(page)) return;
+                onTogglePage(page);
+              }}
+              onDragStart={(event) => event.stopPropagation()}
+              className={cn(
+                "grid place-items-center rounded-[4px] border-2 shadow-sm backdrop-blur-[2px] transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+                actionClass,
+                selected
+                  ? "border-transparent text-white opacity-100"
+                  : "border-[#8a94a6] text-[#98a2b3] opacity-0 hover:border-[#54657d] group-hover:opacity-100 group-focus-within:opacity-100",
+              )}
+              style={{
+                backgroundColor: selected ? SELECTION_COLOR : "transparent",
+              }}
+            >
+              <Check className={actionIconClass} strokeWidth={3} />
+            </button>
+          </Tooltip>
         </div>
       </div>
     );
@@ -1018,14 +1078,15 @@ export function PageGrid({
     const { title, pages } = section;
     const color = section.index != null ? segmentColor(section.index) : null;
     const sectionHighlighted =
-      highlightedDocumentId != null && section.owner?.id === highlightedDocumentId;
+      section.owner != null && highlightedDocumentIds.has(section.owner.id);
     return (
       <section key={section.key} className="absolute inset-x-0 min-w-0" style={style}>
         <div
           className={cn(
             "mb-2 flex h-7 flex-nowrap items-center gap-x-2.5 border-b border-line-soft pb-1.5",
-            sectionHighlighted && "rounded-t-md bg-[#fdf6e3]",
+            sectionHighlighted && "rounded-t-md",
           )}
+          style={sectionHighlighted && color ? { backgroundColor: color.soft } : undefined}
         >
           {color ? (
             <span

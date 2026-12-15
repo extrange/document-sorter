@@ -46,6 +46,7 @@ export function Thumbnail({
           alt={alt ?? `Page ${page}`}
           loading={eager ? "eager" : "lazy"}
           decoding="async"
+          draggable={false}
           onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
           className={cn(

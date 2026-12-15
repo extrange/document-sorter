@@ -94,6 +94,14 @@ export const SEGMENT_COLORS: SegmentColor[] = [
   },
 ];
 
+/**
+ * Reserved solely for selection affordances (mat fill, selected border,
+ * selector check, count badge). Deliberately a desaturated steel blue that
+ * appears in no segment palette entry, so selection never reads as a
+ * subdocument color.
+ */
+export const SELECTION_COLOR = "#3d6ea5";
+
 export const MISSING_COLOR = "#ddd6c7";
 export const EXCLUDED_COLOR = "#b3aa98";
 export const DANGER_COLOR = "#b42318";

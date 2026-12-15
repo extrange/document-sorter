@@ -13,11 +13,14 @@ import {
   Grid3X3,
   LayoutGrid,
   LoaderCircle,
+  MoreHorizontal,
   Rows3,
   ShieldCheck,
   SlidersHorizontal,
   TriangleAlert,
+  X,
 } from "lucide-react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import type { Segment } from "@/api/types";
 import type { SplitSaveStatus } from "@/hooks/useSplitDraft";
 import {
@@ -29,6 +32,7 @@ import {
   type SplitView,
 } from "@/components/split/types";
 import { Button } from "@/components/ui/Button";
+import { buttonStyles } from "@/components/ui/buttonStyles";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { segmentColor } from "@/lib/colors";
 import type { SplitAnalysis } from "@/lib/split";
@@ -53,26 +57,8 @@ interface SplitSubheaderProps {
   onOpenExport: () => void;
   onReview: () => void;
   onBackToLibrary: () => void;
-}
-
-function Count({
-  value,
-  label,
-  className,
-  marker,
-}: {
-  value: number;
-  label: string;
-  className?: string;
-  marker: string;
-}) {
-  return (
-    <span className={cn("inline-flex items-center gap-1.5", className)}>
-      <span className={cn("size-1.5 shrink-0 rounded-[1px]", marker)} aria-hidden="true" />
-      <span className="font-semibold tabular-nums text-ink">{value.toLocaleString()}</span>
-      <span>{label}</span>
-    </span>
-  );
+  selectedCount: number;
+  onClearSelection: () => void;
 }
 
 export function SplitSubheader({
@@ -94,6 +80,8 @@ export function SplitSubheader({
   onOpenExport,
   onReview,
   onBackToLibrary,
+  selectedCount,
+  onClearSelection,
 }: SplitSubheaderProps) {
   const [jumpValue, setJumpValue] = useState("");
   const selectedDocument =
@@ -126,73 +114,8 @@ export function SplitSubheader({
             <ArrowLeft className="size-3.5" />
             Library
           </button>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-ink-soft">
-            <Count value={analysis.assignedCount} label="assigned" marker="bg-accent" />
-            <span className="text-line" aria-hidden="true">
-              ·
-            </span>
-            <Count value={analysis.excludedCount} label="excluded" marker="bg-[#b3aa98]" />
-            <span className="text-line" aria-hidden="true">
-              ·
-            </span>
-            <Count value={analysis.missingPages.length} label="missing" marker="bg-[#cfc7b7]" />
-            <span className="text-line" aria-hidden="true">
-              ·
-            </span>
-            <Count
-              value={analysis.duplicatePages.length}
-              label="duplicates"
-              marker="bg-danger"
-              className={analysis.duplicatePages.length ? "text-danger" : undefined}
-            />
-          </div>
+          <SaveIndicator status={saveStatus} error={saveError} onRetry={onRetrySave} />
 
-          <div className="flex items-center gap-2">
-            <SaveIndicator status={saveStatus} error={saveError} onRetry={onRetrySave} />
-            <button
-              type="button"
-              onClick={onOpenValidation}
-              className={cn(
-                "inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-[10.5px] font-medium transition-colors",
-                analysis.canExport
-                  ? "border-[#a8d8cf] bg-accent-soft text-[#0a625a] hover:bg-[#ccebe5]"
-                  : "border-[#e6c796] bg-warn-soft text-[#87500a] hover:bg-[#f8e6c6]",
-              )}
-            >
-              {analysis.canExport ? (
-                <>
-                  <Check className="size-3" strokeWidth={2.5} />
-                  Ready to export
-                </>
-              ) : (
-                <>
-                  <TriangleAlert className="size-3" />
-                  {analysis.issues.length} {analysis.issues.length === 1 ? "issue" : "issues"}
-                </>
-              )}
-            </button>
-          </div>
-
-          <div className="ml-auto flex flex-wrap items-center gap-1.5">
-            <Button variant="ghost" size="sm" onClick={onOpenImport}>
-              <FileUp className="size-3.5" />
-              <span className="hidden sm:inline">Import YAML</span>
-              <span className="sm:hidden">Import</span>
-            </Button>
-            <Button variant="ghost" size="sm" onClick={onOpenExport}>
-              <FileDown className="size-3.5" />
-              <span className="hidden sm:inline">Export YAML</span>
-              <span className="sm:hidden">Export</span>
-            </Button>
-            <Button variant="primary" size="sm" onClick={onReview}>
-              <ShieldCheck className="size-3.5" />
-              Review & export
-              <ArrowRight className="size-3.5" />
-            </Button>
-          </div>
-        </div>
-
-        <div className="mt-2 flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap items-center gap-1">
             <FilterChip
               active={filter.kind === "all"}
@@ -234,7 +157,7 @@ export function SplitSubheader({
             />
           </div>
 
-          <div className="ml-auto flex flex-wrap items-center gap-2">
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
             <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 shadow-[0_1px_1px_rgb(60_50_30/0.03)]">
               <button
                 type="button"
@@ -322,6 +245,75 @@ export function SplitSubheader({
                 </button>
               </div>
             </form>
+
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
+                  aria-label="More actions"
+                  title="Import / export YAML"
+                  className={cn(buttonStyles({ variant: "ghost", size: "sm" }), "px-2")}
+                >
+                  <MoreHorizontal className="size-4" />
+                </button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content
+                  align="end"
+                  sideOffset={6}
+                  aria-label="Import and export"
+                  className="z-50 min-w-[190px] rounded-lg border border-line bg-surface p-1 shadow-lift"
+                >
+                  <DropdownMenu.Item
+                    onSelect={onOpenImport}
+                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-[12px] text-ink-soft outline-none data-[highlighted]:bg-paper-deep data-[highlighted]:text-ink"
+                  >
+                    <FileUp className="size-3.5" />
+                    Import YAML
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    onSelect={onOpenExport}
+                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-[12px] text-ink-soft outline-none data-[highlighted]:bg-paper-deep data-[highlighted]:text-ink"
+                  >
+                    <FileDown className="size-3.5" />
+                    Export YAML
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+
+            {analysis.canExport ? (
+              <Button variant="primary" size="sm" onClick={onReview}>
+                <ShieldCheck className="size-3.5" />
+                Review & export
+                <ArrowRight className="size-3.5" />
+              </Button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenValidation}
+                title="Resolve these issues before exporting"
+                aria-label={`${analysis.issues.length} ${analysis.issues.length === 1 ? "issue" : "issues"} — review issues`}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#e6c796] bg-warn-soft px-2.5 text-[11.5px] font-medium text-[#87500a] transition-colors hover:bg-[#f8e6c6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                <TriangleAlert className="size-3.5" />
+                {analysis.issues.length} {analysis.issues.length === 1 ? "issue" : "issues"}
+              </button>
+            )}
+
+            {selectedCount > 0 ? (
+              <button
+                type="button"
+                onClick={onClearSelection}
+                aria-label={`Clear ${selectedCount.toLocaleString()} selected ${selectedCount === 1 ? "page" : "pages"}`}
+                title="Clear selection"
+                className="hidden h-8 items-center gap-1.5 rounded-lg border border-[#526059] bg-[#202b26] px-2.5 text-[11.5px] font-medium text-[#f7f4ea] transition-colors hover:bg-[#2a3630] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent xl:inline-flex"
+              >
+                <X className="size-3.5" />
+                <span className="hidden sm:inline">Clear</span>
+                <span className="tabular-nums">{selectedCount.toLocaleString()}</span>
+              </button>
+            ) : null}
           </div>
         </div>
       </div>

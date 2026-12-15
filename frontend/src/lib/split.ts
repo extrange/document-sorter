@@ -324,27 +324,6 @@ export function deleteDocument(draft: SplitDraft, documentId: string): SplitDraf
   return { ...draft, documents: draft.documents.filter((document) => document.id !== documentId) };
 }
 
-export function splitDocumentAt(draft: SplitDraft, documentId: string, page: number): SplitDraft {
-  const index = draft.documents.findIndex((document) => document.id === documentId);
-  if (index < 0) return draft;
-  const source = draft.documents[index];
-  const sorted = [...source.pages].sort((a, b) => a - b);
-  const first = sorted[0];
-  const last = sorted[sorted.length - 1];
-  if (page <= first || page > last) return draft;
-
-  const before = sorted.filter((item) => item < page);
-  const after = sorted.filter((item) => item >= page);
-  const next: Segment = {
-    id: newSegmentId(),
-    title: `${source.title || `Document ${index + 1}`} (2)`,
-    pages: after,
-  };
-  const documents = [...draft.documents];
-  documents.splice(index, 1, { ...source, pages: before }, next);
-  return { ...draft, documents };
-}
-
 /** Extract the first page of a document into a new document placed before it. */
 export function extractFirstPage(draft: SplitDraft, documentId: string): SplitDraft {
   const index = draft.documents.findIndex((document) => document.id === documentId);

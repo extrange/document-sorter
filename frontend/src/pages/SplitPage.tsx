@@ -47,7 +47,6 @@ import {
   mergeWithNext,
   moveDocument,
   restoreExcludedPages,
-  splitDocumentAt,
   unassignPages,
   updateDocumentTitle,
 } from "@/lib/split";
@@ -106,6 +105,7 @@ export function SplitPage() {
     documentId: string | null;
     token: number;
   }>({ documentId: null, token: 0 });
+  const [draggedPages, setDraggedPages] = useState<number[] | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const splitterRootRef = useRef<HTMLDivElement>(null);
   const wheelZoomAccRef = useRef(0);
@@ -260,48 +260,51 @@ export function SplitPage() {
     setAnchorPage(page);
   };
 
-  const selectRangeToPage = (page: number) => {
-    if (anchorPage == null) {
-      selectPage(page);
-      return;
+  // Selecting a page syncs the subdocument panel to its owner: the sidebar
+  // scrolls the row into view and keeps it highlighted. Unassigned/excluded
+  // pages sync nothing.
+  const syncPanelToPage = (page: number) => {
+    const ownerId = analysis?.byPage.get(page)?.[0]?.id ?? null;
+    if (ownerId) {
+      setClickedDocumentSync({ documentId: ownerId, token: Date.now() });
     }
-    const from = Math.min(anchorPage, page);
-    const to = Math.max(anchorPage, page);
+  };
+
+  const togglePageSelection = (page: number) => {
+    const wasSelected = selectedPages.has(page);
     setSelectedPages((current) => {
       const next = new Set(current);
-      for (let candidate = from; candidate <= to; candidate += 1) next.add(candidate);
+      if (next.has(page)) next.delete(page);
+      else next.add(page);
       return next;
     });
+    // Toggling the last selected page off exits selection mode entirely.
+    setAnchorPage(selectedPages.size === 1 && wasSelected ? null : page);
+    syncPanelToPage(page);
   };
 
   const handlePageClick = (page: number, event: MouseEvent<HTMLButtonElement>) => {
     const additive = event.metaKey || event.ctrlKey;
     const range = event.shiftKey;
-    setSelectedPages((current) => {
-      const next = new Set(current);
-      if (range && anchorPage != null) {
-        const from = Math.min(anchorPage, page);
-        const to = Math.max(anchorPage, page);
+    if (range && anchorPage != null) {
+      const from = Math.min(anchorPage, page);
+      const to = Math.max(anchorPage, page);
+      setSelectedPages((current) => {
+        const next = new Set(current);
         for (let candidate = from; candidate <= to; candidate += 1) next.add(candidate);
-      } else if (additive) {
-        if (next.has(page)) next.delete(page);
-        else next.add(page);
-      } else if (next.size === 1 && next.has(page)) {
-        next.clear();
-      } else {
-        next.clear();
-        next.add(page);
-      }
-      return next;
-    });
-    if (!range) setAnchorPage(page);
-    // Clicking a page syncs the subdocument panel to its owner: the sidebar
-    // scrolls the row into view and keeps it highlighted. Clicking does not
-    // expand the card and unassigned/excluded pages sync nothing.
-    const ownerId = analysis?.byPage.get(page)?.[0]?.id ?? null;
-    if (ownerId) {
-      setClickedDocumentSync({ documentId: ownerId, token: Date.now() });
+        return next;
+      });
+      syncPanelToPage(page);
+      return;
     }
+    // No selection yet and no modifier: a plain click just previews the page.
+    // Once anything is selected (selection mode), plain clicks toggle pages;
+    // Ctrl/Cmd+click toggles into selection mode from the preview state.
+    if (selectedPages.size === 0 && !additive) {
+      setPreviewPage(page);
+      return;
+    }
+    togglePageSelection(page);
   };
 
   const clearSelection = () => {
@@ -329,11 +332,6 @@ export function SplitPage() {
     update((current) => extractFirstPage(current, documentId));
   };
 
-  const splitAt = (documentId: string, page: number) => {
-    update((current) => splitDocumentAt(current, documentId, page));
-    clearSelection();
-  };
-
   const restorePages = (pages: number[]) => {
     update((current) => restoreExcludedPages(current, pages));
   };
@@ -347,6 +345,13 @@ export function SplitPage() {
     if (!pages.length) return;
     update((current) => assignPages(current, pages, documentId));
     clearSelection();
+  };
+
+  const handleDropPages = (pages: number[], documentId: string) => {
+    if (!pages.length) return;
+    update((current) => assignPages(current, pages, documentId));
+    clearSelection();
+    setDraggedPages(null);
   };
 
   const moveSelectionToNew = () => {
@@ -560,6 +565,21 @@ export function SplitPage() {
             ? analysis.excludedCount
             : (documents.find((item) => item.id === effectiveFilter.documentId)?.pages.length ?? 0);
 
+  // The SelectionBar's Preview action applies only to a single selected page.
+  const singleSelectedPage = selectedPages.size === 1 ? [...selectedPages][0] : null;
+  const selectionAllExcluded =
+    selectedPages.size > 0 && [...selectedPages].every((page) => analysis.excludedSet.has(page));
+
+  // While pages are selected, their subdocuments keep the membership
+  // highlight on their page cards — including while hovering another
+  // subdocument, whose highlight is added on top (union, not replacement).
+  const selectedDocumentIds = new Set<string>();
+  for (const page of selectedPages) {
+    for (const owner of analysis.byPage.get(page) ?? []) selectedDocumentIds.add(owner.id);
+  }
+  const effectiveHighlightedDocumentIds = new Set(selectedDocumentIds);
+  if (hoverSync.documentId) effectiveHighlightedDocumentIds.add(hoverSync.documentId);
+
   return (
     <div ref={splitterRootRef} className="min-h-[calc(100vh-14rem)]">
       <SplitSubheader
@@ -581,12 +601,14 @@ export function SplitPage() {
         onOpenExport={() => void openExport()}
         onReview={() => void goReview()}
         onBackToLibrary={() => void goToLibrary()}
+        selectedCount={selectedPages.size}
+        onClearSelection={clearSelection}
       />
 
       <div
         className={cn(
           "mx-auto w-full max-w-[2560px] px-4 pt-4 sm:px-6",
-          selectedPages.size ? "pb-28" : "pb-10",
+          selectedPages.size ? "pb-28 xl:pb-10" : "pb-10",
         )}
       >
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-[288px_minmax(0,1fr)]">
@@ -601,6 +623,8 @@ export function SplitPage() {
               highlightedDocumentId={hoverSync.documentId ?? clickedDocumentSync.documentId}
               syncDocumentId={clickedDocumentSync.documentId}
               syncToken={clickedDocumentSync.token}
+              draggedPages={draggedPages}
+              onDropPages={handleDropPages}
               onSelectDocument={selectDocument}
               onCardActivate={handleCardActivate}
               onHoverDocument={(documentId) => scheduleHoverSync(documentId, "sidebar")}
@@ -629,7 +653,8 @@ export function SplitPage() {
               </div>
               <p className="hidden text-[10px] text-ink-faint md:block">
                 Click to select · Shift for a range · ⌘/Ctrl to add · right-click for actions ·
-                double-click to preview · hover to highlight · Ctrl+scroll to resize cards
+                click to preview · hover the box to select · click pages to add/remove while
+                selected · Shift for a range · Ctrl+scroll to resize cards
               </p>
             </div>
 
@@ -666,14 +691,14 @@ export function SplitPage() {
               filter={effectiveFilter}
               selectedPages={selectedPages}
               activePage={jumpTarget?.page ?? null}
-              highlightedDocumentId={hoverSync.documentId}
+              highlightedDocumentIds={effectiveHighlightedDocumentIds}
               scrollTargetPage={pageClickTarget.page}
               scrollTargetToken={pageClickTarget.token}
               cardWidth={cardWidth}
-              anchorPage={anchorPage}
               onHoverDocument={(documentId) => scheduleHoverSync(documentId, "grid")}
+              onPageDragStart={(pages) => setDraggedPages(pages)}
+              onPageDragEnd={() => setDraggedPages(null)}
               onSelectPage={selectPage}
-              onSelectRangeToPage={selectRangeToPage}
               onAssignSelectedToDocument={assignSelection}
               onMoveSelectedToNewDocument={moveSelectionToNew}
               onExcludeSelectedPages={excludeSelection}
@@ -681,8 +706,8 @@ export function SplitPage() {
               onRotateSelectedPages={rotateSelection}
               onRestorePages={restorePages}
               onPageClick={handlePageClick}
+              onTogglePage={togglePageSelection}
               onPreview={setPreviewPage}
-              onSplit={splitAt}
               onRestore={restorePage}
               onShowAll={() => setFilter({ kind: "all" })}
             />
@@ -693,11 +718,6 @@ export function SplitPage() {
                   <Plus className="size-3.5" />
                   Add subdocument
                 </Button>
-                {selectedPages.size ? (
-                  <Button variant="ghost" size="sm" onClick={clearSelection}>
-                    Clear {selectedPages.size} selected
-                  </Button>
-                ) : null}
                 <span className="ml-auto flex items-center gap-1.5 text-[10px] text-ink-faint">
                   <span className="size-1.5 rounded-full bg-accent" />
                   Changes auto-save after {saveStatus === "error" ? "a retry" : "a short pause"}
@@ -720,6 +740,10 @@ export function SplitPage() {
         onExclude={excludeSelection}
         onUnassign={unassignSelection}
         onClear={clearSelection}
+        singleSelectedPage={singleSelectedPage}
+        onPreview={setPreviewPage}
+        selectionAllExcluded={selectionAllExcluded}
+        onRestore={() => restorePages([...selectedPages])}
       />
 
       <PagePreviewDialog
