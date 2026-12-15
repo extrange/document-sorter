@@ -54,6 +54,7 @@ export function DocumentSidebar({
   const [sort, setSort] = useState<DocumentSort>("source");
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(480);
+  const [viewportWidth, setViewportWidth] = useState(288);
   const listRef = useRef<HTMLDivElement>(null);
 
   const visible = useMemo(
@@ -70,16 +71,19 @@ export function DocumentSidebar({
         height: number;
         expanded: boolean;
         pages: number[];
+        titleLines: number;
       }>
     >((rows, { document, index }) => {
       const pages = analysis.pagesForDocument.get(document.id) ?? [];
       const expanded = selectedDocumentId === document.id || activeDocumentId === document.id;
-      const height = expanded ? (pages.length ? 152 : 140) : 58;
+      const titleLines = titleLineCount(document.title, index, viewportWidth);
+      const compactHeight = 42 + titleLines * 17 + 4;
+      const height = expanded ? compactHeight + (pages.length ? 94 : 82) : compactHeight;
       const previous = rows[rows.length - 1];
       const offset = previous ? previous.offset + previous.height + ROW_GAP : 0;
-      return [...rows, { document, index, offset, height, expanded, pages }];
+      return [...rows, { document, index, offset, height, expanded, pages, titleLines }];
     }, []);
-  }, [visible, analysis, selectedDocumentId, activeDocumentId]);
+  }, [visible, analysis, selectedDocumentId, activeDocumentId, viewportWidth]);
 
   const totalHeight = metrics.length
     ? metrics[metrics.length - 1].offset + metrics[metrics.length - 1].height
@@ -99,7 +103,10 @@ export function DocumentSidebar({
   useEffect(() => {
     const list = listRef.current;
     if (!list) return;
-    const update = () => setViewportHeight(Math.max(160, list.clientHeight));
+    const update = () => {
+      setViewportHeight(Math.max(160, list.clientHeight));
+      setViewportWidth(Math.max(160, list.clientWidth));
+    };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(list);
@@ -223,6 +230,7 @@ export function DocumentSidebar({
                 index={metric.index}
                 pages={metric.pages}
                 expanded={metric.expanded}
+                titleLines={metric.titleLines}
                 selected={selectedDocumentId === metric.document.id}
                 active={activeDocumentId === metric.document.id}
                 imageVersion={imageVersion}
@@ -281,12 +289,20 @@ export function DocumentSidebar({
   );
 }
 
+function titleLineCount(title: string, index: number, listWidth: number): number {
+  const text = title.trim() || `Document ${index + 1}`;
+  const available = Math.max(120, listWidth - 64);
+  const charsPerLine = Math.max(12, Math.floor(available / 6.1));
+  return Math.min(4, Math.max(1, Math.ceil(text.length / charsPerLine)));
+}
+
 function SidebarRow({
   documentId,
   document,
   index,
   pages,
   expanded,
+  titleLines,
   selected,
   active,
   imageVersion,
@@ -305,6 +321,7 @@ function SidebarRow({
   index: number;
   pages: number[];
   expanded: boolean;
+  titleLines: number;
   selected: boolean;
   active: boolean;
   imageVersion?: string;
@@ -333,7 +350,7 @@ function SidebarRow({
           : "hover:border-[#d2c9b8] hover:bg-[#fdfbf5]",
       )}
     >
-      <div className="flex items-center gap-2">
+      <div className="flex items-start gap-2">
         <button
           type="button"
           onClick={(event) => {
@@ -342,38 +359,35 @@ function SidebarRow({
           }}
           aria-pressed={selected}
           aria-label={`Filter the page grid to ${label}`}
-          className="grid size-6 shrink-0 place-items-center rounded-md text-[10px] font-bold text-white shadow-[0_1px_2px_rgb(60_50_30/0.18)] transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-md text-[10px] font-bold text-white shadow-[0_1px_2px_rgb(60_50_30/0.18)] transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           style={{ backgroundColor: color.solid }}
         >
           {index + 1}
         </button>
-        <input
+        <textarea
           value={document.title}
+          rows={titleLines}
           aria-label={`Title for subdocument ${index + 1}`}
+          title={label}
           onClick={(event) => event.stopPropagation()}
           onChange={(event) => onRename(document.id, event.target.value)}
           onBlur={() => {
             if (!document.title.trim()) onRename(document.id, `Document ${index + 1}`);
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
+            if (event.key === "Enter" || event.key === "Escape") {
+              event.preventDefault();
+              event.currentTarget.blur();
+            }
           }}
-          className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-[12.5px] font-semibold text-ink transition-colors hover:border-line-soft focus:border-[#b9d7ce] focus:bg-surface focus:outline-none"
+          className="min-w-0 flex-1 resize-none overflow-hidden rounded border border-transparent bg-transparent px-1 py-0.5 text-[12.5px] font-semibold leading-[17px] text-ink transition-colors [overflow-wrap:anywhere] hover:border-line-soft focus:border-[#b9d7ce] focus:bg-surface focus:outline-none"
           placeholder={`Document ${index + 1}`}
         />
-        {active && !selected ? (
-          <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-wide text-accent-strong">
-            Viewing
-          </span>
-        ) : null}
-        <span className="shrink-0 rounded-full bg-paper-deep px-1.5 py-0.5 text-[9.5px] font-medium tabular-nums text-ink-soft">
-          {pages.length}
-        </span>
       </div>
 
       <div className="mt-1 flex h-4 items-center gap-1.5 pl-8">
         <p
-          className="min-w-0 truncate text-[9.5px] leading-4 tabular-nums text-ink-faint"
+          className="min-w-0 flex-1 truncate text-[9.5px] leading-4 tabular-nums text-ink-faint"
           title={formatCompactRanges(pages, 12)}
         >
           {pages.length ? formatCompactRanges(pages, 4) : "No pages assigned"}
@@ -383,6 +397,14 @@ function SidebarRow({
             Empty
           </Badge>
         ) : null}
+        {active && !selected ? (
+          <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-wide text-accent-strong">
+            Viewing
+          </span>
+        ) : null}
+        <span className="shrink-0 rounded-full bg-paper-deep px-1.5 py-0.5 text-[9.5px] font-medium tabular-nums text-ink-soft">
+          {pages.length}
+        </span>
       </div>
 
       {expanded ? (
