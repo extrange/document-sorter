@@ -1,4 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import {
   Boxes,
   ChevronLeft,
@@ -52,14 +58,21 @@ export function PagePreviewDialog({
 }: PagePreviewDialogProps) {
   const open = page != null;
   const [showBoxes, setShowBoxes] = useState(false);
-  const [hover, setHover] = useState<{ page: number | null; line: number | null }>({
-    page: null,
-    line: null,
-  });
+  const [hover, setHover] = useState<{
+    page: number | null;
+    line: number | null;
+    source: "image" | "text" | null;
+  }>({ page: null, line: null, source: null });
   const hoveredLine = hover.page === page ? hover.line : null;
+  const hoverSource = hover.page === page ? hover.source : null;
   const textEnabled = open && !ocrPending && !ocrError;
   const textQuery = usePageText(documentId, page ?? 1, documentVersion, textEnabled);
   const pageText = textEnabled ? (textQuery.data ?? null) : null;
+  const clearHoverFrom = (source: "image" | "text") => {
+    setHover((current) =>
+      current.source === source ? { page, line: null, source: null } : current,
+    );
+  };
   const hasBoxes = Boolean(
     pageText &&
     pageText.image_width > 0 &&
@@ -136,6 +149,15 @@ export function PagePreviewDialog({
               pageText={pageText}
               showBoxes={showBoxes}
               hoveredLine={hoveredLine}
+              onHoverLine={(line) =>
+                setHover(
+                  line == null
+                    ? (current) =>
+                        current.source === "image" ? { page, line: null, source: null } : current
+                    : { page, line, source: "image" },
+                )
+              }
+              onHoverEnd={() => clearHoverFrom("image")}
               onRotate={onRotate}
               onRetryOcr={onRetryOcr}
             />
@@ -152,8 +174,17 @@ export function PagePreviewDialog({
           hasBoxes={hasBoxes}
           showBoxes={showBoxes}
           hoveredLine={hoveredLine}
+          hoverSource={hoverSource}
           onShowBoxesChange={setShowBoxes}
-          onHoverLine={(line) => setHover({ page, line })}
+          onHoverLine={(line) =>
+            setHover(
+              line == null
+                ? (current) =>
+                    current.source === "text" ? { page, line: null, source: null } : current
+                : { page, line, source: "text" },
+            )
+          }
+          onHoverEnd={() => clearHoverFrom("text")}
           onRetryQuery={() => void textQuery.refetch()}
           onRetryOcr={onRetryOcr}
         />
@@ -173,6 +204,8 @@ function PreviewImage({
   pageText,
   showBoxes,
   hoveredLine,
+  onHoverLine,
+  onHoverEnd,
   onRotate,
   onRetryOcr,
 }: {
@@ -186,11 +219,25 @@ function PreviewImage({
   pageText: PageText | null;
   showBoxes: boolean;
   hoveredLine: number | null;
+  onHoverLine: (line: number | null) => void;
+  onHoverEnd: () => void;
   onRotate: (rotation: number) => void;
   onRetryOcr?: () => void;
 }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const imageRef = useRef<HTMLImageElement>(null);
+
+  const handleMouseMove = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!loaded || !pageText || !imageRef.current) return;
+    const line = lineAtPoint(
+      pageText,
+      imageRef.current.getBoundingClientRect(),
+      event.clientX,
+      event.clientY,
+    );
+    if (line !== hoveredLine) onHoverLine(line);
+  };
 
   return (
     <div className="relative flex min-h-[300px] w-full items-center justify-center">
@@ -265,8 +312,13 @@ function PreviewImage({
           <p className="text-[10.5px] text-ink-faint">The source PDF may be unavailable.</p>
         </div>
       ) : (
-        <div className="relative max-w-full">
+        <div
+          className="relative max-w-full"
+          onMouseMove={handleMouseMove}
+          onMouseLeave={onHoverEnd}
+        >
           <img
+            ref={imageRef}
             src={previewUrl(documentId, page, imageVersion)}
             alt={`Page ${page} of the scanned document`}
             onLoad={() => setLoaded(true)}
@@ -294,20 +346,58 @@ function OcrBoxes({
   showBoxes: boolean;
   hoveredLine: number | null;
 }) {
+  const activeLine = hoveredLine != null ? pageText.lines[hoveredLine] : undefined;
+  const activeGeometry = activeLine
+    ? normalizedBox(activeLine.box, pageText.image_width, pageText.image_height)
+    : null;
+
   return (
-    <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+    <div
+      className="pointer-events-none absolute inset-0 overflow-hidden rounded-[2px]"
+      aria-hidden="true"
+    >
+      {activeGeometry ? (
+        <>
+          <span
+            className="absolute inset-x-0 top-0 bg-[#14201b]/45"
+            style={{ height: `${activeGeometry.top * 100}%` }}
+          />
+          <span
+            className="absolute inset-x-0 bottom-0 bg-[#14201b]/45"
+            style={{ height: `${(1 - activeGeometry.bottom) * 100}%` }}
+          />
+          <span
+            className="absolute left-0 bg-[#14201b]/45"
+            style={{
+              top: `${activeGeometry.top * 100}%`,
+              width: `${activeGeometry.left * 100}%`,
+              height: `${(activeGeometry.bottom - activeGeometry.top) * 100}%`,
+            }}
+          />
+          <span
+            className="absolute right-0 bg-[#14201b]/45"
+            style={{
+              top: `${activeGeometry.top * 100}%`,
+              width: `${(1 - activeGeometry.right) * 100}%`,
+              height: `${(activeGeometry.bottom - activeGeometry.top) * 100}%`,
+            }}
+          />
+        </>
+      ) : null}
       {pageText.lines.map((line, index) => {
-        const style = boxStyle(line.box, pageText.image_width, pageText.image_height);
-        if (!style) return null;
+        const geometry = normalizedBox(line.box, pageText.image_width, pageText.image_height);
+        if (!geometry) return null;
         const active = hoveredLine === index;
         if (!showBoxes && !active) return null;
         return (
           <span
             key={index}
-            style={style}
+            style={percentBoxStyle(geometry)}
             className={cn(
-              "absolute rounded-[1px] border transition-colors duration-100",
-              active ? "border-[#0f766e] bg-[#0f766e]/25" : "border-[#0f766e]/60 bg-[#0f766e]/10",
+              "absolute rounded-[2px] border transition-[background-color,border-color,box-shadow] duration-100",
+              active
+                ? "border-2 border-[#0b7a72] bg-[#0f766e]/20 shadow-[0_0_0_1.5px_rgb(255_255_255/0.95),0_0_0_3.5px_rgb(15_118_110/0.5),0_0_18px_rgb(15_118_110/0.35)]"
+                : "border border-[#0f766e]/70 bg-[#0f766e]/10",
             )}
           />
         );
@@ -316,21 +406,67 @@ function OcrBoxes({
   );
 }
 
-function boxStyle(box: number[], width: number, height: number) {
+interface BoxGeometry {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+function normalizedBox(box: number[], width: number, height: number): BoxGeometry | null {
   if (box.length !== 4 || width <= 0 || height <= 0) return null;
   const [x0, y0, x1, y1] = box;
   if (![x0, y0, x1, y1].every(Number.isFinite)) return null;
-  const left = clamp((Math.min(x0, x1) / width) * 100, 0, 100);
-  const right = clamp((Math.max(x0, x1) / width) * 100, 0, 100);
-  const top = clamp((Math.min(y0, y1) / height) * 100, 0, 100);
-  const bottom = clamp((Math.max(y0, y1) / height) * 100, 0, 100);
+  const left = clamp(Math.min(x0, x1) / width, 0, 1);
+  const right = clamp(Math.max(x0, x1) / width, 0, 1);
+  const top = clamp(Math.min(y0, y1) / height, 0, 1);
+  const bottom = clamp(Math.max(y0, y1) / height, 0, 1);
   if (right <= left || bottom <= top) return null;
+  return { left, right, top, bottom };
+}
+
+function percentBoxStyle(geometry: BoxGeometry) {
   return {
-    left: `${left}%`,
-    top: `${top}%`,
-    width: `${right - left}%`,
-    height: `${bottom - top}%`,
+    left: `${geometry.left * 100}%`,
+    top: `${geometry.top * 100}%`,
+    width: `${(geometry.right - geometry.left) * 100}%`,
+    height: `${(geometry.bottom - geometry.top) * 100}%`,
   };
+}
+
+function lineAtPoint(
+  pageText: PageText,
+  imageRect: DOMRect,
+  clientX: number,
+  clientY: number,
+): number | null {
+  if (imageRect.width <= 0 || imageRect.height <= 0) return null;
+  const x = (clientX - imageRect.left) / imageRect.width;
+  const y = (clientY - imageRect.top) / imageRect.height;
+  const toleranceX = 4 / imageRect.width;
+  const toleranceY = 4 / imageRect.height;
+  let hit: number | null = null;
+  let smallestArea = Infinity;
+
+  pageText.lines.forEach((line, index) => {
+    const geometry = normalizedBox(line.box, pageText.image_width, pageText.image_height);
+    if (!geometry) return;
+    if (
+      x < geometry.left - toleranceX ||
+      x > geometry.right + toleranceX ||
+      y < geometry.top - toleranceY ||
+      y > geometry.bottom + toleranceY
+    ) {
+      return;
+    }
+    const area = (geometry.right - geometry.left) * (geometry.bottom - geometry.top);
+    if (area < smallestArea) {
+      smallestArea = area;
+      hit = index;
+    }
+  });
+
+  return hit;
 }
 
 function OcrTextPanel({
@@ -343,8 +479,10 @@ function OcrTextPanel({
   hasBoxes,
   showBoxes,
   hoveredLine,
+  hoverSource,
   onShowBoxesChange,
   onHoverLine,
+  onHoverEnd,
   onRetryQuery,
   onRetryOcr,
 }: {
@@ -357,11 +495,36 @@ function OcrTextPanel({
   hasBoxes: boolean;
   showBoxes: boolean;
   hoveredLine: number | null;
+  hoverSource: "image" | "text" | null;
   onShowBoxesChange: (show: boolean) => void;
   onHoverLine: (line: number | null) => void;
+  onHoverEnd: () => void;
   onRetryQuery: () => void;
   onRetryOcr?: () => void;
 }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (hoverSource !== "image" || hoveredLine == null) return;
+    const container = scrollRef.current;
+    const item = container?.querySelector<HTMLElement>(`[data-ocr-line="${hoveredLine}"]`);
+    if (!container || !item) return;
+    const containerRect = container.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    const margin = 10;
+    let delta = 0;
+    if (itemRect.top < containerRect.top + margin) {
+      delta = itemRect.top - (containerRect.top + margin);
+    } else if (itemRect.bottom > containerRect.bottom - margin) {
+      delta = itemRect.bottom - (containerRect.bottom - margin);
+    }
+    if (delta === 0) return;
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "auto"
+      : "smooth";
+    container.scrollTo({ top: container.scrollTop + delta, behavior });
+  }, [hoverSource, hoveredLine]);
+
   const average =
     data?.average_score != null
       ? Math.max(0, Math.min(100, Math.round(data.average_score * 100)))
@@ -419,7 +582,7 @@ function OcrTextPanel({
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         {pending ? (
           <PanelState
             icon={<LoaderCircle className="size-4 animate-spin" />}
@@ -477,16 +640,19 @@ function OcrTextPanel({
             copy="OCR did not find any text on this page. Check the scan or rotate it."
           />
         ) : (
-          <ol className="space-y-0.5" onMouseLeave={() => onHoverLine(null)}>
+          <ol className="space-y-0.5" onMouseLeave={onHoverEnd}>
             {data.lines.map((line, index) => {
               const confidence = Math.max(0, Math.min(100, Math.round(line.score * 100)));
               return (
                 <li
                   key={`${index}-${line.text.slice(0, 16)}`}
+                  data-ocr-line={index}
                   onMouseEnter={() => onHoverLine(index)}
                   className={cn(
-                    "flex items-start gap-2 rounded px-2 py-1.5 transition-colors",
-                    hoveredLine === index ? "bg-paper-deep" : "hover:bg-paper-deep/60",
+                    "flex items-start gap-2 rounded border-l-2 px-2 py-1.5 transition-colors",
+                    hoveredLine === index
+                      ? "border-accent bg-accent-soft/80"
+                      : "border-transparent hover:bg-paper-deep/60",
                   )}
                 >
                   <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[11.5px] leading-[1.55] text-ink">
