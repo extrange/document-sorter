@@ -392,8 +392,7 @@ def rotate_pages(
             (folder / name / f"{page:05d}.jpg").unlink(missing_ok=True)
         page_cache_path(settings, document_id, page).unlink(missing_ok=True)
         database.add_stale_page(document_id, page)
-    for page in changed:
-        request.app.state.ocr_worker.enqueue_page(document_id, page)
+    request.app.state.ocr_worker.enqueue_pages(document_id, changed)
     return document_detail(database.get(document_id), settings)
 
 

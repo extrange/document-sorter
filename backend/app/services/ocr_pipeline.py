@@ -28,6 +28,7 @@ from .pdf import (
     open_pdf,
     page_has_existing_text,
     replace_page_with_text_layer,
+    replace_pages_with_text_layers,
     write_oriented_pdf,
     write_rotated_pdf,
 )
@@ -700,8 +701,15 @@ def run_page_ocr(
     page_number: int,
     engine: OcrEngine | None = None,
     engine_factory: Callable[[], OcrEngine] | None = None,
-) -> None:
-    """Re-recognize one page and replace its searchable PDF page."""
+    deferred_replace: bool = False,
+) -> dict | None:
+    """Re-recognize one page and replace its searchable PDF page.
+
+    With *deferred_replace*, the page cache is written and the payload is
+    returned without touching the searchable PDF or the stale-page marker;
+    the caller persists it (see ``run_page_ocrs``) so a batch of pages costs
+    a single PDF save instead of one full-document save per page.
+    """
     row = database.get(document_id)
     if row is None or row["ocr_status"] != "done":
         return
@@ -759,6 +767,9 @@ def run_page_ocr(
         if skipped:
             payload = _skip_payload(engine, rotation=rotation)
             _write_json_atomic(page_cache_path(settings, document_id, page_number), payload)
+            if deferred_replace:
+                return payload
+            replace_started = time.perf_counter()
             replace_page_with_text_layer(
                 ocr_pdf,
                 base,
@@ -768,11 +779,12 @@ def run_page_ocr(
             )
             database.remove_stale_page(document_id, page_number)
             logger.info(
-                "Page rotation refreshed for %s page %s without OCR (existing text)",
+                "Page rotation refreshed for %s page %s without OCR (existing text, replace %.2fs)",
                 document_id,
                 page_number,
+                time.perf_counter() - replace_started,
             )
-            return
+            return payload
 
         if image is None:
             raise PdfError("The page could not be rendered for OCR.")
@@ -780,11 +792,23 @@ def run_page_ocr(
             if engine_factory is None:
                 raise PdfError("The OCR engine is not available.")
             engine = engine_factory()
+        ocr_started = time.perf_counter()
         ocr_page: OcrPage = engine.process(image, page_number)
+        ocr_seconds = time.perf_counter() - ocr_started
         payload = ocr_page.to_dict()
         payload["rotation"] = rotation
 
         _write_json_atomic(page_cache_path(settings, document_id, page_number), payload)
+        if deferred_replace:
+            logger.debug(
+                "Page %s payload ready for %s (%s lines, ocr %.2fs, deferred replace)",
+                page_number,
+                document_id,
+                len(ocr_page.lines),
+                ocr_seconds,
+            )
+            return payload
+        replace_started = time.perf_counter()
         replace_page_with_text_layer(
             ocr_pdf,
             base,
@@ -794,15 +818,71 @@ def run_page_ocr(
         )
         database.remove_stale_page(document_id, page_number)
         logger.info(
-            "Page OCR refreshed for %s page %s (%s lines, rotation %s)",
+            "Page OCR refreshed for %s page %s (%s lines, rotation %s, ocr %.2fs, replace %.2fs)",
             document_id,
             page_number,
             len(ocr_page.lines),
             rotation,
+            ocr_seconds,
+            time.perf_counter() - replace_started,
         )
+        return payload
     except Exception as exc:
         logger.exception("Page OCR failed for %s page %s", document_id, page_number)
         database.fail_page_ocr(document_id, page_number, str(exc))
+
+
+def run_page_ocrs(
+    *,
+    database: Database,
+    settings: Settings,
+    document_id: str,
+    page_numbers: list[int],
+    engine_factory: Callable[[], OcrEngine] | None = None,
+) -> None:
+    """Re-recognize several pages, then persist them in a single PDF save.
+
+    Per-page failures are recorded on those pages only (see
+    ``run_page_ocr``); a failure of the shared save fails every page in the
+    batch so they can be retried.
+    """
+    started = time.perf_counter()
+    payloads: dict[int, dict] = {}
+    for page_number in page_numbers:
+        payload = run_page_ocr(
+            database=database,
+            settings=settings,
+            document_id=document_id,
+            page_number=page_number,
+            engine_factory=engine_factory,
+            deferred_replace=True,
+        )
+        if payload is not None:
+            payloads[page_number] = payload
+    if not payloads:
+        return
+
+    folder = document_dir(settings, document_id)
+    ocr_pdf = folder / "ocr.pdf"
+    base = folder / "oriented.pdf"
+    if not base.exists():
+        base = folder / "stripped.pdf"
+    rotations = {page: int(payload.get("rotation") or 0) for page, payload in payloads.items()}
+    try:
+        replace_pages_with_text_layers(ocr_pdf, base, payloads, rotations)
+    except Exception as exc:
+        logger.exception("Batch page replace failed for %s", document_id)
+        for page_number in payloads:
+            database.fail_page_ocr(document_id, page_number, str(exc))
+        return
+    for page_number in payloads:
+        database.remove_stale_page(document_id, page_number)
+    logger.info(
+        "Page OCR refreshed in batch for %s (%s pages, %.2fs)",
+        document_id,
+        len(payloads),
+        time.perf_counter() - started,
+    )
 
 
 def split_from_row(row) -> SplitState:

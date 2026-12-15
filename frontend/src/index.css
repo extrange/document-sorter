@@ -105,6 +105,48 @@ select {
   );
 }
 
+/* Page-card width slider (splitter subheader). */
+.page-card-width-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--color-accent) var(--page-card-fill, 0%),
+    #ddd6c4 var(--page-card-fill, 0%)
+  );
+  outline-offset: 4px;
+}
+
+.page-card-width-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid var(--color-accent);
+  background: var(--color-surface);
+  box-shadow: 0 1px 3px rgb(60 50 30 / 0.25);
+  cursor: pointer;
+}
+
+.page-card-width-slider::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 2px solid var(--color-accent);
+  background: var(--color-surface);
+  box-shadow: 0 1px 3px rgb(60 50 30 / 0.25);
+  cursor: pointer;
+}
+
+.page-card-width-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: transparent;
+}
+
 .paper-grid {
   background-image:
     linear-gradient(rgb(94 81 58 / 0.045) 1px, transparent 1px),

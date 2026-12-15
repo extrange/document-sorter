@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 
@@ -44,10 +46,17 @@ class OcrEngine(Protocol):
 
     def process(self, image_rgb: np.ndarray, page_number: int) -> OcrPage: ...
 
+    def warm_up(self) -> None:
+        """Load models eagerly so the first page does not pay construction cost."""
+        ...
+
 
 class MockOcrEngine:
     name = "Mock OCR (development)"
     slug = "mock"
+
+    def warm_up(self) -> None:
+        return None
 
     def process(self, image_rgb: np.ndarray, page_number: int) -> OcrPage:
         height, width = image_rgb.shape[:2]
@@ -181,29 +190,42 @@ class PaddleOcrEngine:
         self.settings = settings
         self.device: str | None = None
         self._ocr: Any | None = None
+        self._init_lock = threading.Lock()
 
     def _initialize(self) -> Any:
         if self._ocr is not None:
             return self._ocr
-        device = resolve_device(self.settings)
-        logger.info("Loading PaddleOCR PP-OCRv6 medium models on %s", device)
-        from paddleocr import PaddleOCR
+        with self._init_lock:
+            if self._ocr is not None:
+                return self._ocr
+            started = time.perf_counter()
+            device = resolve_device(self.settings)
+            logger.info("Loading PaddleOCR PP-OCRv6 medium models on %s", device)
+            from paddleocr import PaddleOCR
 
-        self._ocr = PaddleOCR(
-            text_detection_model_name="PP-OCRv6_medium_det",
-            text_recognition_model_name="PP-OCRv6_medium_rec",
-            use_doc_orientation_classify=False,
-            use_doc_unwarping=False,
-            use_textline_orientation=self.settings.ocr_textline_orientation,
-            device=device,
-        )
-        self.device = device
-        logger.info("PP-OCRv6 medium is ready on %s", device)
-        return self._ocr
+            self._ocr = PaddleOCR(
+                text_detection_model_name="PP-OCRv6_medium_det",
+                text_recognition_model_name="PP-OCRv6_medium_rec",
+                use_doc_orientation_classify=False,
+                use_doc_unwarping=False,
+                use_textline_orientation=self.settings.ocr_textline_orientation,
+                device=device,
+            )
+            self.device = device
+            logger.info(
+                "PP-OCRv6 medium is ready on %s (loaded in %.1fs)",
+                device,
+                time.perf_counter() - started,
+            )
+            return self._ocr
+
+    def warm_up(self) -> None:
+        self._initialize()
 
     def process(self, image_rgb: np.ndarray, page_number: int) -> OcrPage:
         ocr = self._initialize()
         height, width = image_rgb.shape[:2]
+        started = time.perf_counter()
         # PaddleOCR's image pipeline follows OpenCV conventions (BGR).
         bgr = np.ascontiguousarray(image_rgb[:, :, ::-1])
         results = ocr.predict(bgr)
@@ -221,6 +243,12 @@ class PaddleOcrEngine:
                 if not box:
                     box = [0.0, 0.0, float(width), float(height) * 0.05]
                 lines.append(OcrLine(text=text, score=score, box=box))
+        logger.debug(
+            "Page %s OCR predict took %.2fs (%s lines)",
+            page_number,
+            time.perf_counter() - started,
+            len(lines),
+        )
         return OcrPage(
             image_width=width,
             image_height=height,

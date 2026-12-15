@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -442,6 +443,61 @@ def add_text_layer(
     return {"inserted": inserted, "skipped": skipped}
 
 
+def _persist_document(document: fitz.Document, target: Path, *, force_full: bool = False) -> str:
+    """Save *document* (opened from *target*) back to *target*; return the save mode.
+
+    Incremental saves append only the changed objects, which turns a
+    rotation or page replacement on a large scanned PDF from a full
+    garbage-collected rewrite into a small append. Falls back to a
+    compacting full save when incremental saving is unavailable or
+    *force_full* requests compaction of accumulated appends.
+    """
+    if not force_full and document.can_save_incrementally():
+        document.saveIncr()
+        return "incremental"
+    temp = target.with_name(f"{target.stem}.tmp{target.suffix}")
+    document.save(temp, garbage=3, deflate=True)
+    temp.replace(target)
+    return "full"
+
+
+def _needs_compaction(target: Path, base: Path) -> bool:
+    """Whether incremental appends have bloated *target* well past its base size."""
+    try:
+        target_size = target.stat().st_size
+        base_size = base.stat().st_size
+    except OSError:
+        return False
+    return target_size > base_size * 1.25 + 10_000_000
+
+
+def _build_replacement_page(
+    base_document: fitz.Document,
+    page_number: int,
+    page_data: dict,
+    rotation: int = 0,
+) -> fitz.Document:
+    """Build a one-page document holding *page_number* from *base_document*.
+
+    The caller owns the returned document and must close it.
+    """
+    index = page_number - 1
+    if page_number > base_document.page_count:
+        raise PdfError(f"Page {page_number} is outside the document.")
+    page_document = fitz.open()
+    try:
+        page_document.insert_pdf(base_document, from_page=index, to_page=index)
+        page = page_document.load_page(0)
+        rotation = int(rotation or 0) % 360
+        if rotation in {90, 180, 270}:
+            page.set_rotation((page.rotation + rotation) % 360)
+        _insert_page_text(page, page_data)
+    except Exception:
+        page_document.close()
+        raise
+    return page_document
+
+
 def replace_page_with_text_layer(
     ocr_path: Path,
     base_path: Path,
@@ -454,39 +510,97 @@ def replace_page_with_text_layer(
     if page_number < 1:
         raise PdfError(f"Page {page_number} is outside the document.")
     index = page_number - 1
-    temp_path = ocr_path.with_name(f"{ocr_path.stem}.page{page_number}.tmp.pdf")
+    started = time.perf_counter()
+    base_document = open_pdf(base_path)
     try:
-        base_document = open_pdf(base_path)
-        page_document = fitz.open()
-        try:
-            if page_number > base_document.page_count:
-                raise PdfError(f"Page {page_number} is outside the document.")
-            page_document.insert_pdf(base_document, from_page=index, to_page=index)
-            page = page_document.load_page(0)
-            rotation = rotation % 360
-            if rotation in {90, 180, 270}:
-                page.set_rotation((page.rotation + rotation) % 360)
-            _insert_page_text(page, page_data)
-            page_document.save(temp_path, garbage=3, deflate=True)
-        finally:
-            page_document.close()
-            base_document.close()
+        replacement = _build_replacement_page(base_document, page_number, page_data, rotation)
+    finally:
+        base_document.close()
 
-        document = open_pdf(ocr_path)
-        replacement = open_pdf(temp_path)
+    document = open_pdf(ocr_path)
+    try:
         try:
             if page_number > document.page_count:
                 raise PdfError(f"Page {page_number} is outside the document.")
             document.delete_page(index)
             document.insert_pdf(replacement, from_page=0, to_page=0, start_at=index)
-            temp = ocr_path.with_name(f"{ocr_path.stem}.tmp{ocr_path.suffix}")
-            document.save(temp, garbage=3, deflate=True)
-            temp.replace(ocr_path)
+            mode = _persist_document(
+                document,
+                ocr_path,
+                force_full=_needs_compaction(ocr_path, base_path),
+            )
         finally:
             replacement.close()
+    finally:
+        document.close()
+    logger.info(
+        "Replaced page %s in %s (%s save, %.2fs)",
+        page_number,
+        ocr_path,
+        mode,
+        time.perf_counter() - started,
+    )
+
+
+def replace_pages_with_text_layers(
+    ocr_path: Path,
+    base_path: Path,
+    replacements: dict[int, dict],
+    rotations: dict[int, int] | None = None,
+) -> None:
+    """Replace several pages of *ocr_path* in a single save.
+
+    Batch page repairs OCR every page first and persists them together, so
+    rotating N pages costs one incremental append (or one compacting
+    rewrite) instead of N full-document saves.
+    """
+    if not replacements:
+        return
+    rotations = rotations or {}
+    started = time.perf_counter()
+    base_document = open_pdf(base_path)
+    try:
+        document = open_pdf(ocr_path)
+        try:
+            if base_document.page_count != document.page_count:
+                raise PdfError("The replacement base and target PDFs have different page counts.")
+            for page_number in sorted(replacements):
+                if page_number < 1 or page_number > document.page_count:
+                    raise PdfError(f"Page {page_number} is outside the document.")
+                payload = replacements[page_number]
+                rotation = rotations.get(page_number, payload.get("rotation", 0))
+                replacement = _build_replacement_page(
+                    base_document,
+                    page_number,
+                    payload,
+                    int(rotation or 0),
+                )
+                try:
+                    document.delete_page(page_number - 1)
+                    document.insert_pdf(
+                        replacement,
+                        from_page=0,
+                        to_page=0,
+                        start_at=page_number - 1,
+                    )
+                finally:
+                    replacement.close()
+            mode = _persist_document(
+                document,
+                ocr_path,
+                force_full=_needs_compaction(ocr_path, base_path),
+            )
+        finally:
             document.close()
     finally:
-        temp_path.unlink(missing_ok=True)
+        base_document.close()
+    logger.info(
+        "Replaced %s pages in %s (%s save, %.2fs)",
+        len(replacements),
+        ocr_path,
+        mode,
+        time.perf_counter() - started,
+    )
 
 
 def apply_page_rotations(
@@ -497,10 +611,15 @@ def apply_page_rotations(
     """Rewrite *target* page rotations relative to *base* clockwise turns.
 
     Manual rotations are deltas on top of the base orientation, so applying the
-    same map repeatedly is deterministic instead of cumulative.
+    same map repeatedly is deterministic instead of cumulative. Only the
+    changed ``/Rotate`` entries are persisted, as an incremental append, so
+    this stays cheap even on very large scanned documents.
     """
+    started = time.perf_counter()
     base_document = open_pdf(base)
     document = open_pdf(target)
+    changed = 0
+    mode = "skipped"
     try:
         if base_document.page_count != document.page_count:
             raise PdfError("The rotation base and target PDFs have different page counts.")
@@ -508,13 +627,22 @@ def apply_page_rotations(
             rotation = int(page_rotations.get(index + 1, 0)) % 360
             if rotation not in {90, 180, 270}:
                 rotation = 0
-            page.set_rotation((base_document[index].rotation + rotation) % 360)
-        temp = target.with_name(f"{target.stem}.tmp{target.suffix}")
-        document.save(temp, garbage=3, deflate=True)
-        temp.replace(target)
+            expected = (base_document[index].rotation + rotation) % 360
+            if page.rotation != expected:
+                page.set_rotation(expected)
+                changed += 1
+        if changed:
+            mode = _persist_document(document, target)
     finally:
         document.close()
         base_document.close()
+    logger.info(
+        "Applied page rotations to %s (%s changed, %s save, %.2fs)",
+        target,
+        changed,
+        mode,
+        time.perf_counter() - started,
+    )
 
 
 def extract_text_by_page(path: Path) -> list[str]:

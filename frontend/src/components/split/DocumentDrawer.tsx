@@ -58,8 +58,8 @@ export function DocumentDrawer({
                 Subdocuments
               </Dialog.Title>
               <Dialog.Description className="mt-0.5 text-[10.5px] leading-4 text-ink-soft">
-                {documents.length} document{documents.length === 1 ? "" : "s"} in this split. Pick
-                one to filter the page grid.
+                {documents.length} document{documents.length === 1 ? "" : "s"} in this split. Expand
+                a card for its controls; tap its number to filter the page grid.
               </Dialog.Description>
             </div>
             <Dialog.Close

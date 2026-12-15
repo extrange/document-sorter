@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pymupdf as fitz
 from app.services.pdf import (
     add_text_layer,
+    apply_page_rotations,
     build_working_pdf,
     existing_text_pages,
     extract_text_by_page,
     inspect_pdf,
     replace_page_with_text_layer,
+    replace_pages_with_text_layers,
     slice_pdf,
     strip_text_layer,
     write_rotated_pdf,
@@ -95,6 +98,66 @@ def test_rotated_copy_and_single_page_replacement(tmp_path: Path, sample_pdf: Pa
         assert "Replacement page" in document[1].get_text()
     finally:
         document.close()
+
+
+def _rotations(path: Path) -> list[int]:
+    document = fitz.open(path)
+    try:
+        return [page.rotation for page in document]
+    finally:
+        document.close()
+
+
+def test_apply_page_rotations_is_incremental_and_idempotent(
+    tmp_path: Path, sample_pdf: Path
+) -> None:
+    target = tmp_path / "ocr.pdf"
+    shutil.copy2(sample_pdf, target)
+    original_size = target.stat().st_size
+
+    apply_page_rotations(target, sample_pdf, {2: 90})
+    assert _rotations(target) == [0, 90, 0]
+    # An incremental append, not a full rewrite of the document.
+    assert target.stat().st_size < original_size * 1.5
+
+    size_after = target.stat().st_size
+    apply_page_rotations(target, sample_pdf, {2: 90})
+    assert _rotations(target) == [0, 90, 0]
+    assert target.stat().st_size == size_after
+
+    apply_page_rotations(target, sample_pdf, {})
+    assert _rotations(target) == [0, 0, 0]
+
+
+def test_replace_pages_with_text_layers_batch(tmp_path: Path, sample_pdf: Path) -> None:
+    searchable = tmp_path / "searchable.pdf"
+    shutil.copy2(sample_pdf, searchable)
+
+    def payload(text: str) -> dict:
+        return {
+            "image_width": 840,
+            "image_height": 1190,
+            "lines": [{"text": text, "score": 1.0, "box": [80, 160, 500, 200]}],
+        }
+
+    replace_pages_with_text_layers(
+        searchable,
+        sample_pdf,
+        {1: payload("Batch page one"), 3: payload("Batch page three")},
+        {1: 0, 3: 180},
+    )
+
+    document = fitz.open(searchable)
+    try:
+        assert document.page_count == 3
+        assert [page.rotation for page in document] == [0, 0, 180]
+        assert "Batch page one" in document[0].get_text()
+        assert "Invoice page 2" in document[1].get_text()
+        assert "Batch page three" in document[2].get_text()
+    finally:
+        document.close()
+    assert not list(tmp_path.glob("*.tmp.pdf"))
+    assert not list(tmp_path.glob("*.tmp*.pdf"))
 
 
 def test_slice_pdf_keeps_requested_order(tmp_path: Path, sample_pdf: Path) -> None:

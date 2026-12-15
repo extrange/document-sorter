@@ -19,9 +19,9 @@ import { PagePreviewDialog } from "@/components/split/PagePreviewDialog";
 import { SelectionBar } from "@/components/split/SelectionBar";
 import { SplitSubheader } from "@/components/split/SplitSubheader";
 import {
-  PAGE_CARD_SIZE_STORAGE_KEY,
-  isPageCardSize,
-  type PageCardSize,
+  LEGACY_PAGE_CARD_SIZE_STORAGE_KEY,
+  PAGE_CARD_WIDTH_STORAGE_KEY,
+  parsePageCardWidth,
   type SplitFilter,
   type SplitView,
 } from "@/components/split/types";
@@ -84,12 +84,14 @@ export function SplitPage() {
   const [deleteTarget, setDeleteTarget] = useState<Segment | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
-  const [cardSize, setCardSize] = useState<PageCardSize>(() => {
+  const [cardWidth, setCardWidth] = useState<number>(() => {
     try {
-      const stored = window.localStorage.getItem(PAGE_CARD_SIZE_STORAGE_KEY);
-      return isPageCardSize(stored) ? stored : "small";
+      const stored =
+        window.localStorage.getItem(PAGE_CARD_WIDTH_STORAGE_KEY) ??
+        window.localStorage.getItem(LEGACY_PAGE_CARD_SIZE_STORAGE_KEY);
+      return parsePageCardWidth(stored);
     } catch {
-      return "small";
+      return parsePageCardWidth(null);
     }
   });
   const [currentPage, setCurrentPage] = useState<number | null>(null);
@@ -145,11 +147,11 @@ export function SplitPage() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(PAGE_CARD_SIZE_STORAGE_KEY, cardSize);
+      window.localStorage.setItem(PAGE_CARD_WIDTH_STORAGE_KEY, String(cardWidth));
     } catch {
-      // Card size persistence is optional.
+      // Card width persistence is optional.
     }
-  }, [cardSize]);
+  }, [cardWidth]);
 
   useEffect(() => {
     const register = workspace?.registerFlush;
@@ -533,8 +535,8 @@ export function SplitPage() {
         onRetrySave={retrySave}
         view={view}
         onViewChange={setView}
-        cardSize={cardSize}
-        onCardSizeChange={setCardSize}
+        cardWidth={cardWidth}
+        onCardWidthChange={setCardWidth}
         currentPage={currentPage}
         currentDocument={currentDocument}
         currentDocumentIndex={currentDocumentIndex}
@@ -631,7 +633,7 @@ export function SplitPage() {
               filter={effectiveFilter}
               selectedPages={selectedPages}
               activePage={jumpTarget?.page ?? null}
-              cardSize={cardSize}
+              cardWidth={cardWidth}
               anchorPage={anchorPage}
               onViewportChange={handleViewportChange}
               onSelectPage={selectPage}

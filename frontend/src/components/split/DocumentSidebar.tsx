@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Combine, Plus, Scissors, Search, Trash2, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Combine,
+  Pencil,
+  Plus,
+  Scissors,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { Segment } from "@/api/types";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -55,6 +65,9 @@ export function DocumentSidebar({
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(480);
   const [viewportWidth, setViewportWidth] = useState(288);
+  // Card expanded by clicking it (as opposed to by selection or by being the
+  // currently viewed document). Clicking a card toggles this.
+  const [expandedDocumentId, setExpandedDocumentId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   const visible = useMemo(
@@ -75,7 +88,10 @@ export function DocumentSidebar({
       }>
     >((rows, { document, index }) => {
       const pages = analysis.pagesForDocument.get(document.id) ?? [];
-      const expanded = selectedDocumentId === document.id || activeDocumentId === document.id;
+      const expanded =
+        selectedDocumentId === document.id ||
+        activeDocumentId === document.id ||
+        expandedDocumentId === document.id;
       const titleLines = titleLineCount(document.title, index, viewportWidth);
       const compactHeight = 42 + titleLines * 17 + 4;
       const height = expanded ? compactHeight + (pages.length ? 94 : 82) : compactHeight;
@@ -83,7 +99,7 @@ export function DocumentSidebar({
       const offset = previous ? previous.offset + previous.height + ROW_GAP : 0;
       return [...rows, { document, index, offset, height, expanded, pages, titleLines }];
     }, []);
-  }, [visible, analysis, selectedDocumentId, activeDocumentId, viewportWidth]);
+  }, [visible, analysis, selectedDocumentId, activeDocumentId, expandedDocumentId, viewportWidth]);
 
   const totalHeight = metrics.length
     ? metrics[metrics.length - 1].offset + metrics[metrics.length - 1].height
@@ -141,6 +157,14 @@ export function DocumentSidebar({
   const resetScroll = () => {
     if (listRef.current) listRef.current.scrollTop = 0;
     setScrollTop(0);
+  };
+
+  const handleToggleExpanded = (targetId: string) => {
+    // Cards expanded by selection or by being currently viewed stay expanded;
+    // a body click only expands/collapses cards in their manual state. The
+    // number chip remains the control that filters the grid.
+    if (selectedDocumentId === targetId || activeDocumentId === targetId) return;
+    setExpandedDocumentId((current) => (current === targetId ? null : targetId));
   };
 
   return (
@@ -238,6 +262,7 @@ export function DocumentSidebar({
                 isLast={metric.index === documents.length - 1}
                 style={{ top: metric.offset, height: metric.height }}
                 onSelectDocument={onSelectDocument}
+                onToggleExpanded={handleToggleExpanded}
                 onRename={onRename}
                 onMerge={onMerge}
                 onMove={onMove}
@@ -310,6 +335,7 @@ function SidebarRow({
   isLast,
   style,
   onSelectDocument,
+  onToggleExpanded,
   onRename,
   onMerge,
   onMove,
@@ -329,6 +355,7 @@ function SidebarRow({
   isLast: boolean;
   style: { top: number; height: number };
   onSelectDocument: (documentId: string) => void;
+  onToggleExpanded: (documentId: string) => void;
   onRename: (documentId: string, title: string) => void;
   onMerge: (documentId: string) => void;
   onMove: (documentId: string, direction: -1 | 1) => void;
@@ -339,9 +366,55 @@ function SidebarRow({
   const previewPages = pages.slice(0, 5);
   const label = document.title || `Document ${index + 1}`;
 
+  // Title editing is opt-in via the expanded card's Edit control. While
+  // editing, keystrokes rename live (so the virtualized row height tracks the
+  // draft); Escape restores the title captured when editing started.
+  const [editing, setEditing] = useState(false);
+  const editSnapshotRef = useRef(document.title);
+  const editCancelledRef = useRef(false);
+  const titleEditorRef = useRef<HTMLTextAreaElement>(null);
+
+  // The editor only renders while the card is expanded, so it can never be
+  // stranded in a collapsed card (e.g. scrolling the grid makes another
+  // subdocument the viewed one mid-edit); re-expanding resumes the session.
+  const showEditor = editing && expanded;
+
+  useEffect(() => {
+    if (!showEditor) return;
+    const editor = titleEditorRef.current;
+    if (!editor) return;
+    editor.focus();
+    editor.select();
+  }, [showEditor]);
+
+  const startEditing = () => {
+    editSnapshotRef.current = document.title;
+    editCancelledRef.current = false;
+    setEditing(true);
+  };
+
+  const cancelEditing = () => {
+    editCancelledRef.current = true;
+    onRename(document.id, editSnapshotRef.current);
+    setEditing(false);
+  };
+
+  const commitEditing = () => {
+    if (editCancelledRef.current) {
+      editCancelledRef.current = false;
+      setEditing(false);
+      return;
+    }
+    if (!document.title.trim()) onRename(document.id, `Document ${index + 1}`);
+    setEditing(false);
+  };
+
   return (
     <div
-      onClick={() => onSelectDocument(document.id)}
+      onClick={() => {
+        if (showEditor) return;
+        onToggleExpanded(document.id);
+      }}
       style={{ ...style, borderLeftColor: color.solid }}
       className={cn(
         "group absolute inset-x-0 cursor-pointer overflow-hidden rounded-lg border border-l-[3px] border-line bg-surface p-2.5 shadow-[0_1px_1px_rgb(60_50_30/0.03)] transition-[border-color,background-color]",
@@ -364,25 +437,36 @@ function SidebarRow({
         >
           {index + 1}
         </button>
-        <textarea
-          value={document.title}
-          rows={titleLines}
-          aria-label={`Title for subdocument ${index + 1}`}
-          title={label}
-          onClick={(event) => event.stopPropagation()}
-          onChange={(event) => onRename(document.id, event.target.value)}
-          onBlur={() => {
-            if (!document.title.trim()) onRename(document.id, `Document ${index + 1}`);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === "Escape") {
-              event.preventDefault();
-              event.currentTarget.blur();
-            }
-          }}
-          className="min-w-0 flex-1 resize-none overflow-hidden rounded border border-transparent bg-transparent px-1 py-0.5 text-[12.5px] font-semibold leading-[17px] text-ink transition-colors [overflow-wrap:anywhere] hover:border-line-soft focus:border-[#b9d7ce] focus:bg-surface focus:outline-none"
-          placeholder={`Document ${index + 1}`}
-        />
+        {showEditor ? (
+          <textarea
+            ref={titleEditorRef}
+            value={document.title}
+            rows={titleLines}
+            aria-label={`Title for subdocument ${index + 1}`}
+            title="Enter to save · Esc to cancel"
+            onClick={(event) => event.stopPropagation()}
+            onChange={(event) => onRename(document.id, event.target.value)}
+            onBlur={commitEditing}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.currentTarget.blur();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                cancelEditing();
+              }
+            }}
+            className="min-w-0 flex-1 resize-none overflow-hidden rounded border border-[#b9d7ce] bg-surface px-1 py-0.5 text-[12.5px] font-semibold leading-[17px] text-ink transition-colors [overflow-wrap:anywhere] focus:outline-none"
+            placeholder={`Document ${index + 1}`}
+          />
+        ) : (
+          <p
+            title={label}
+            className="min-w-0 flex-1 px-1 py-0.5 text-[12.5px] font-semibold leading-[17px] text-ink [overflow-wrap:anywhere]"
+          >
+            {label}
+          </p>
+        )}
       </div>
 
       <div className="mt-1 flex h-4 items-center gap-1.5 pl-8">
@@ -475,13 +559,23 @@ function SidebarRow({
               <Scissors className="size-3" />
             </SidebarAction>
             <SidebarAction
+              label={editing ? "Editing title…" : "Edit title"}
+              disabled={editing}
+              onClick={(event) => {
+                event.stopPropagation();
+                startEditing();
+              }}
+              className="ml-auto"
+            >
+              <Pencil className="size-3" />
+            </SidebarAction>
+            <SidebarAction
               label="Delete subdocument"
               danger
               onClick={(event) => {
                 event.stopPropagation();
                 onDelete(document);
               }}
-              className="ml-auto"
             >
               <Trash2 className="size-3" />
             </SidebarAction>

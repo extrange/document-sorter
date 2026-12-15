@@ -7,7 +7,7 @@ import sqlite3
 import pymupdf as fitz
 from app.db import Database
 from app.services.ocr_engine import MockOcrEngine, MockOrientationDetector
-from app.services.ocr_pipeline import page_cache_path, run_ocr_job, run_page_ocr
+from app.services.ocr_pipeline import page_cache_path, run_ocr_job, run_page_ocr, run_page_ocrs
 from app.services.pdf import extract_text_by_page
 from app.services.serializers import ocr_info
 from app.splitting import default_split
@@ -228,6 +228,49 @@ def test_page_ocr_replaces_only_the_requested_page(settings, scanned_pdf) -> Non
         assert [page.rotation for page in ocr_pdf] == [0, 90, 0]
         assert "Mock OCR text for page 2" in ocr_pdf[1].get_text()
         assert "Mock OCR text for page 1" in ocr_pdf[0].get_text()
+        assert "Mock OCR text for page 3" in ocr_pdf[2].get_text()
+    finally:
+        ocr_pdf.close()
+
+
+def test_batch_page_ocr_replaces_all_pages_in_one_pass(settings, scanned_pdf) -> None:
+    document_id = "page-ocr-batch"
+    database = _prepare_document(settings, scanned_pdf, document_id)
+    folder = settings.documents_dir / document_id
+    run_ocr_job(
+        database=database,
+        settings=settings,
+        document_id=document_id,
+        engine=MockOcrEngine(),
+        orientation_detector=FakeOrientationDetector({}),
+    )
+
+    database.update(document_id, page_rotations_json='{"1": 90, "3": 270}')
+    database.add_stale_page(document_id, 1)
+    database.add_stale_page(document_id, 3)
+    engine = RecordingEngine()
+
+    run_page_ocrs(
+        database=database,
+        settings=settings,
+        document_id=document_id,
+        page_numbers=[1, 3],
+        engine_factory=lambda: engine,
+    )
+
+    row = database.get(document_id)
+    assert row is not None
+    assert engine.pages == [1, 3]
+    assert json.loads(row["ocr_stale_pages_json"]) == []
+    assert json.loads(row["ocr_page_errors_json"]) == {}
+    assert json.loads(page_cache_path(settings, document_id, 1).read_text())["rotation"] == 90
+    assert json.loads(page_cache_path(settings, document_id, 3).read_text())["rotation"] == 270
+
+    ocr_pdf = fitz.open(folder / "ocr.pdf")
+    try:
+        assert [page.rotation for page in ocr_pdf] == [90, 0, 270]
+        assert "Mock OCR text for page 1" in ocr_pdf[0].get_text()
+        assert "Mock OCR text for page 2" in ocr_pdf[1].get_text()
         assert "Mock OCR text for page 3" in ocr_pdf[2].get_text()
     finally:
         ocr_pdf.close()

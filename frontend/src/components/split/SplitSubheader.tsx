@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -15,7 +15,6 @@ import {
   Grid3X3,
   LayoutGrid,
   LoaderCircle,
-  Maximize2,
   PanelLeft,
   Rows3,
   ShieldCheck,
@@ -26,7 +25,14 @@ import type { Segment } from "@/api/types";
 import type { SplitSaveStatus } from "@/hooks/useSplitDraft";
 import { CoverageRibbon } from "@/components/split/CoverageRibbon";
 import { DocumentPicker } from "@/components/split/DocumentPicker";
-import type { PageCardSize, SplitFilter, SplitView } from "@/components/split/types";
+import {
+  PAGE_CARD_DEFAULT_WIDTH,
+  PAGE_CARD_MAX_WIDTH,
+  PAGE_CARD_MIN_WIDTH,
+  PAGE_CARD_WIDTH_STEP,
+  type SplitFilter,
+  type SplitView,
+} from "@/components/split/types";
 import { Button } from "@/components/ui/Button";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { segmentColor } from "@/lib/colors";
@@ -42,8 +48,8 @@ interface SplitSubheaderProps {
   onRetrySave: () => void;
   view: SplitView;
   onViewChange: (view: SplitView) => void;
-  cardSize: PageCardSize;
-  onCardSizeChange: (size: PageCardSize) => void;
+  cardWidth: number;
+  onCardWidthChange: (width: number) => void;
   currentPage: number | null;
   currentDocument: Segment | null;
   currentDocumentIndex: number;
@@ -90,8 +96,8 @@ export function SplitSubheader({
   onRetrySave,
   view,
   onViewChange,
-  cardSize,
-  onCardSizeChange,
+  cardWidth,
+  onCardWidthChange,
   currentPage,
   currentDocument,
   currentDocumentIndex,
@@ -274,34 +280,34 @@ export function SplitSubheader({
             </button>
           </div>
 
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex items-center gap-2">
             <span className="hidden text-[10px] font-medium text-ink-faint sm:inline">
               Page cards
             </span>
-            <div
-              className="inline-flex rounded-lg border border-line bg-surface p-0.5 shadow-[0_1px_1px_rgb(60_50_30/0.03)]"
-              role="group"
-              aria-label="Page card size"
-            >
-              <CardSizeButton
-                active={cardSize === "small"}
-                icon={<Grid3X3 className="size-3.5" />}
-                label="Small cards"
-                onClick={() => onCardSizeChange("small")}
-              />
-              <CardSizeButton
-                active={cardSize === "medium"}
-                icon={<Grid2X2 className="size-3.5" />}
-                label="Medium cards"
-                onClick={() => onCardSizeChange("medium")}
-              />
-              <CardSizeButton
-                active={cardSize === "large"}
-                icon={<Maximize2 className="size-3.5" />}
-                label="Large cards"
-                onClick={() => onCardSizeChange("large")}
-              />
-            </div>
+            <Grid3X3 className="size-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
+            <input
+              type="range"
+              min={PAGE_CARD_MIN_WIDTH}
+              max={PAGE_CARD_MAX_WIDTH}
+              step={PAGE_CARD_WIDTH_STEP}
+              value={cardWidth}
+              onChange={(event) => onCardWidthChange(Number(event.target.value))}
+              onDoubleClick={() => onCardWidthChange(PAGE_CARD_DEFAULT_WIDTH)}
+              aria-label="Page card width"
+              aria-valuetext={`${cardWidth} pixels`}
+              title={`Page card width: ${cardWidth}px. Drag to resize; double-click to reset.`}
+              className="page-card-width-slider w-32 cursor-pointer sm:w-44"
+              style={
+                {
+                  "--page-card-fill": `${((cardWidth - PAGE_CARD_MIN_WIDTH) / (PAGE_CARD_MAX_WIDTH - PAGE_CARD_MIN_WIDTH)) * 100}%`,
+                } as CSSProperties
+              }
+            />
+            <Grid2X2 className="size-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
+            <span className="w-9 shrink-0 text-right text-[10px] tabular-nums text-ink-faint">
+              {cardWidth}
+              <span className="hidden lg:inline">px</span>
+            </span>
           </div>
         </div>
 
@@ -423,34 +429,6 @@ export function SplitSubheader({
         </div>
       </div>
     </div>
-  );
-}
-
-function CardSizeButton({
-  active,
-  icon,
-  label,
-  onClick,
-}: {
-  active: boolean;
-  icon: ReactNode;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      aria-label={label}
-      title={label}
-      onClick={onClick}
-      className={cn(
-        "grid size-6 place-items-center rounded-md transition-colors",
-        active ? "bg-[#ebe5d8] text-ink shadow-sm" : "text-ink-soft hover:text-ink",
-      )}
-    >
-      {icon}
-    </button>
   );
 }
 

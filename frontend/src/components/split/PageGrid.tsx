@@ -26,7 +26,12 @@ import {
 } from "lucide-react";
 import type { PageOcrInfo, PageRotationMode, Segment } from "@/api/types";
 import { filterAndSortDocuments } from "@/lib/documentSearch";
-import type { PageCardSize, SplitFilter, SplitView } from "@/components/split/types";
+import {
+  PAGE_CARD_DEFAULT_WIDTH,
+  clampPageCardWidth,
+  type SplitFilter,
+  type SplitView,
+} from "@/components/split/types";
 import { Thumbnail } from "@/components/ui/Thumbnail";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { DANGER_COLOR, EXCLUDED_COLOR, segmentColor } from "@/lib/colors";
@@ -45,7 +50,7 @@ interface PageGridProps {
   filter: SplitFilter;
   selectedPages: Set<number>;
   activePage: number | null;
-  cardSize?: PageCardSize;
+  cardWidth?: number;
   anchorPage?: number | null;
   onViewportChange?: (context: { page: number | null; documentId: string | null }) => void;
   onSelectPage?: (page: number) => void;
@@ -70,41 +75,14 @@ const SECTION_EMPTY_HEIGHT = 72;
 const VIRTUAL_OVERSCAN_ROWS = 3;
 const VIRTUAL_OVERSCAN_PX = 800;
 
-interface PageCardSizeConfig {
-  minWidth: number;
-  footerHeight: number;
-  badgeClass: string;
-  footerClass: string;
-  actionClass: string;
-  actionIconClass: string;
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
 }
 
-const PAGE_CARD_SIZE_CONFIG: Record<PageCardSize, PageCardSizeConfig> = {
-  small: {
-    minWidth: 124,
-    footerHeight: 16,
-    badgeClass: "text-[9.5px]",
-    footerClass: "text-[9.5px]",
-    actionClass: "size-6",
-    actionIconClass: "size-3",
-  },
-  medium: {
-    minWidth: 176,
-    footerHeight: 18,
-    badgeClass: "text-[10.5px]",
-    footerClass: "text-[10.5px]",
-    actionClass: "size-6",
-    actionIconClass: "size-3",
-  },
-  large: {
-    minWidth: 264,
-    footerHeight: 20,
-    badgeClass: "text-[11px]",
-    footerClass: "text-[11.5px]",
-    actionClass: "size-7",
-    actionIconClass: "size-3.5",
-  },
-};
+/** Footer row height grows gently with card width (16px at the old "small", ~20px at "large"). */
+function footerHeightForWidth(cardWidth: number): number {
+  return clamp(14 + cardWidth * 0.02, 15, 22);
+}
 
 interface GridMetrics {
   columns: number;
@@ -133,13 +111,15 @@ interface PageContextMenuState {
   ownerLabel: string;
 }
 
-function getGridMetrics(containerWidth: number, cardSize: PageCardSize): GridMetrics {
-  const config = PAGE_CARD_SIZE_CONFIG[cardSize];
-  const width = containerWidth > 0 ? containerWidth : config.minWidth;
-  const columns = Math.max(1, Math.floor((width + GRID_GAP) / (config.minWidth + GRID_GAP)));
-  const cardWidth = (width - GRID_GAP * (columns - 1)) / columns;
+function getGridMetrics(containerWidth: number, requestedWidth: number): GridMetrics {
+  const targetWidth = clampPageCardWidth(requestedWidth);
+  const width = containerWidth > 0 ? containerWidth : targetWidth;
+  // Exact width (not stretched to fill the row) so the size slider tracks
+  // continuously; a narrower container than the target shrinks to one column.
+  const cardWidth = Math.min(targetWidth, width);
+  const columns = Math.max(1, Math.floor((width + GRID_GAP) / (cardWidth + GRID_GAP)));
   const thumbnailHeight = Math.max(0, cardWidth - 14) * (11 / 8.5);
-  const cardHeight = thumbnailHeight + 6 + config.footerHeight + 12 + 2;
+  const cardHeight = thumbnailHeight + 6 + footerHeightForWidth(cardWidth) + 12 + 2;
   return { columns, cardWidth, cardHeight, rowPitch: cardHeight + GRID_GAP };
 }
 
@@ -215,7 +195,7 @@ export function PageGrid({
   filter,
   selectedPages,
   activePage,
-  cardSize = "small",
+  cardWidth = PAGE_CARD_DEFAULT_WIDTH,
   anchorPage = null,
   onViewportChange,
   onSelectPage,
@@ -239,11 +219,16 @@ export function PageGrid({
   const [contextAssignOpen, setContextAssignOpen] = useState(false);
   const [contextAssignQuery, setContextAssignQuery] = useState("");
   const viewport = useElementViewport(containerRef);
-  const sizeConfig = PAGE_CARD_SIZE_CONFIG[cardSize];
   const metrics = useMemo(
-    () => getGridMetrics(viewport.width, cardSize),
-    [viewport.width, cardSize],
+    () => getGridMetrics(viewport.width, cardWidth),
+    [viewport.width, cardWidth],
   );
+  // Card chrome scales with the chosen width: page-number badge and footer
+  // text grow gently, and the hover actions step up once cards are wide.
+  const badgeFontSize = clamp(9 + metrics.cardWidth * 0.007, 9.5, 12);
+  const footerFontSize = clamp(9 + metrics.cardWidth * 0.009, 9.5, 12.5);
+  const actionClass = metrics.cardWidth >= 220 ? "size-7" : "size-6";
+  const actionIconClass = metrics.cardWidth >= 220 ? "size-3.5" : "size-3";
   const indexById = useMemo(
     () => new Map(documents.map((document, index) => [document.id, index])),
     [documents],
@@ -790,10 +775,8 @@ export function PageGrid({
             ) : null}
 
             <span
-              className={cn(
-                "absolute left-1.5 top-1.5 inline-flex min-w-6 items-center justify-center rounded-[3px] border border-[#2d3631]/20 bg-[#25302b]/88 px-1.5 py-0.5 font-semibold tabular-nums text-[#faf7ee] shadow-sm backdrop-blur-[1px]",
-                sizeConfig.badgeClass,
-              )}
+              className="absolute left-1.5 top-1.5 inline-flex min-w-6 items-center justify-center rounded-[3px] border border-[#2d3631]/20 bg-[#25302b]/88 px-1.5 py-0.5 font-semibold tabular-nums text-[#faf7ee] shadow-sm backdrop-blur-[1px]"
+              style={{ fontSize: badgeFontSize }}
             >
               {page}
             </span>
@@ -857,9 +840,9 @@ export function PageGrid({
             <span
               className={cn(
                 "min-w-0 flex-1 truncate font-medium leading-4",
-                sizeConfig.footerClass,
                 missing || excluded ? "text-ink-faint" : "text-ink-soft",
               )}
+              style={{ fontSize: footerFontSize }}
             >
               {footerTitle}
             </span>
@@ -882,10 +865,10 @@ export function PageGrid({
               aria-label={`Preview page ${page}`}
               className={cn(
                 "grid place-items-center rounded border border-[#d4ccbc] bg-surface/95 text-ink-soft shadow-sm backdrop-blur-[2px] transition-colors hover:bg-surface hover:text-ink",
-                sizeConfig.actionClass,
+                actionClass,
               )}
             >
-              <Expand className={sizeConfig.actionIconClass} />
+              <Expand className={actionIconClass} />
             </button>
           </Tooltip>
           {canSplit && splitOwner ? (
@@ -899,10 +882,10 @@ export function PageGrid({
                 aria-label={`Split document at page ${page}`}
                 className={cn(
                   "grid place-items-center rounded border border-[#d4ccbc] bg-surface/95 text-ink-soft shadow-sm backdrop-blur-[2px] transition-colors hover:bg-surface hover:text-accent",
-                  sizeConfig.actionClass,
+                  actionClass,
                 )}
               >
-                <Scissors className={sizeConfig.actionIconClass} />
+                <Scissors className={actionIconClass} />
               </button>
             </Tooltip>
           ) : null}
@@ -917,10 +900,10 @@ export function PageGrid({
                 aria-label={`Restore page ${page}`}
                 className={cn(
                   "grid place-items-center rounded border border-[#d4ccbc] bg-surface/95 text-ink-soft shadow-sm backdrop-blur-[2px] transition-colors hover:bg-surface hover:text-accent",
-                  sizeConfig.actionClass,
+                  actionClass,
                 )}
               >
-                <Undo2 className={sizeConfig.actionIconClass} />
+                <Undo2 className={actionIconClass} />
               </button>
             </Tooltip>
           ) : null}
@@ -1035,7 +1018,7 @@ export function PageGrid({
           <div
             className="grid"
             style={{
-              gridTemplateColumns: `repeat(${metrics.columns}, minmax(0, 1fr))`,
+              gridTemplateColumns: `repeat(${metrics.columns}, ${metrics.cardWidth}px)`,
               gap: GRID_GAP,
             }}
           >
