@@ -653,7 +653,7 @@ def extract_text_by_page(path: Path) -> list[str]:
         document.close()
 
 
-THUMBNAIL_WIDTH_BUCKETS = (256, 512, 1024)
+THUMBNAIL_WIDTH_BUCKETS = (256, 512, 1024, 2048)
 
 
 def thumbnail_bucket_directories(root: Path) -> list[Path]:

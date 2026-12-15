@@ -37,7 +37,7 @@ export function TopBar() {
 
   return (
     <header className="sticky top-0 z-40 h-14 border-b border-line bg-paper/92 backdrop-blur-md">
-      <div className="mx-auto flex h-full w-full max-w-[1560px] items-center justify-between gap-4 px-4 sm:px-6">
+      <div className="mx-auto flex h-full w-full max-w-[2560px] items-center justify-between gap-4 px-4 sm:px-6">
         <Link
           to="/"
           onClick={(event) => void openLibrary(event)}

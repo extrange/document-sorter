@@ -2,7 +2,7 @@ export type SplitView = "source" | "document";
 
 /** Page-card width (px) bounds for the splitter size slider. */
 export const PAGE_CARD_MIN_WIDTH = 88;
-export const PAGE_CARD_MAX_WIDTH = 420;
+export const PAGE_CARD_MAX_WIDTH = 720;
 export const PAGE_CARD_DEFAULT_WIDTH = 140;
 export const PAGE_CARD_WIDTH_STEP = 4;
 

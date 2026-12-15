@@ -478,7 +478,7 @@ export function SplitPage() {
 
   if (!doc) {
     return (
-      <div className="mx-auto max-w-[1560px] px-4 py-8 sm:px-6">
+      <div className="mx-auto max-w-[2560px] px-4 py-8 sm:px-6">
         <Skeleton className="h-10 w-full" />
         <div className="mt-5 grid gap-5 xl:grid-cols-[288px_minmax(0,1fr)]">
           <div className="space-y-2">
@@ -585,7 +585,7 @@ export function SplitPage() {
 
       <div
         className={cn(
-          "mx-auto w-full max-w-[1560px] px-4 pt-4 sm:px-6",
+          "mx-auto w-full max-w-[2560px] px-4 pt-4 sm:px-6",
           selectedPages.size ? "pb-28" : "pb-10",
         )}
       >

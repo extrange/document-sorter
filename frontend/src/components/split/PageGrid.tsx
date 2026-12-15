@@ -251,7 +251,7 @@ export function PageGrid({
   // small card sizes.
   const thumbWidth = useMemo(() => {
     const needed = metrics.cardWidth * (window.devicePixelRatio || 1);
-    return needed <= 256 ? 256 : needed <= 512 ? 512 : 1024;
+    return needed <= 256 ? 256 : needed <= 512 ? 512 : needed <= 1024 ? 1024 : 2048;
   }, [metrics.cardWidth]);
   const handleCardHover = (event: MouseEvent<HTMLDivElement>, ownerId: string | null) => {
     const last = lastHoverPosRef.current;

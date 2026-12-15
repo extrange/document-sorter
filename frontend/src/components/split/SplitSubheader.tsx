@@ -114,7 +114,7 @@ export function SplitSubheader({
 
   return (
     <div className="sticky top-14 z-30 border-b border-line bg-paper/95 shadow-[0_8px_18px_-18px_rgb(60_50_30/0.5)] backdrop-blur-md">
-      <div className="mx-auto w-full max-w-[1560px] px-4 py-2.5 sm:px-6">
+      <div className="mx-auto w-full max-w-[2560px] px-4 py-2.5 sm:px-6">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <button
             type="button"
