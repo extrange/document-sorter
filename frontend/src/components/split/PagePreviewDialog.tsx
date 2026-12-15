@@ -240,6 +240,7 @@ function PreviewImage({
   const [layout, setLayout] = useState({ width: 0, maxHeight: 0 });
   const [zoom, setZoom] = useState(1);
   const [panning, setPanning] = useState(false);
+  const [pendingRotation, setPendingRotation] = useState<"left" | "right" | "reset" | null>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const pendingAnchorRef = useRef<{
@@ -257,6 +258,20 @@ function PreviewImage({
   } | null>(null);
   const wheelAccumulatorRef = useRef(0);
   const wheelDirectionRef = useRef(0);
+
+  const rotationBusy = rotating || ocrPending || pendingRotation !== null;
+
+  useEffect(() => {
+    if (!pendingRotation || rotating || ocrPending) return;
+    const timer = window.setTimeout(() => setPendingRotation(null), 1200);
+    return () => window.clearTimeout(timer);
+  }, [pendingRotation, rotating, ocrPending]);
+
+  const handleRotate = (action: "left" | "right" | "reset", nextRotation: number) => {
+    if (rotationBusy) return;
+    setPendingRotation(action);
+    onRotate(nextRotation);
+  };
 
   useEffect(() => {
     if (failed) return;
@@ -438,39 +453,84 @@ function PreviewImage({
 
   return (
     <div className="relative flex min-h-[300px] w-full items-center justify-center">
-      <div className="absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-lg border border-line bg-surface/95 p-1 shadow-card backdrop-blur-[2px] sm:right-4 sm:top-4">
+      <div
+        aria-busy={rotationBusy}
+        className="absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-lg border border-line bg-surface/95 p-1 shadow-card backdrop-blur-[2px] sm:right-4 sm:top-4"
+      >
         <button
           type="button"
-          onClick={() => onRotate((rotation + 270) % 360)}
-          disabled={rotating || ocrPending}
+          onClick={() => handleRotate("left", (rotation + 270) % 360)}
+          disabled={rotationBusy}
+          aria-busy={pendingRotation === "left"}
           aria-label="Rotate page left 90 degrees"
-          title={ocrPending ? "Wait for OCR to finish" : "Rotate left 90°"}
-          className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+          title={
+            pendingRotation === "left"
+              ? "Rotating page…"
+              : ocrPending
+                ? "Wait for OCR to finish"
+                : "Rotate left 90°"
+          }
+          className={cn(
+            "grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40",
+            pendingRotation === "left" && "text-accent disabled:opacity-100",
+          )}
         >
-          <RotateCcw className="size-4" />
+          {pendingRotation === "left" ? (
+            <LoaderCircle className="size-4 animate-spin" />
+          ) : (
+            <RotateCcw className="size-4" />
+          )}
         </button>
         <span className="min-w-7 text-center text-[10px] font-medium tabular-nums text-ink-faint">
           {rotation}°
         </span>
         <button
           type="button"
-          onClick={() => onRotate((rotation + 90) % 360)}
-          disabled={rotating || ocrPending}
+          onClick={() => handleRotate("right", (rotation + 90) % 360)}
+          disabled={rotationBusy}
+          aria-busy={pendingRotation === "right"}
           aria-label="Rotate page right 90 degrees"
-          title={ocrPending ? "Wait for OCR to finish" : "Rotate right 90°"}
-          className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+          title={
+            pendingRotation === "right"
+              ? "Rotating page…"
+              : ocrPending
+                ? "Wait for OCR to finish"
+                : "Rotate right 90°"
+          }
+          className={cn(
+            "grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40",
+            pendingRotation === "right" && "text-accent disabled:opacity-100",
+          )}
         >
-          <RotateCw className="size-4" />
+          {pendingRotation === "right" ? (
+            <LoaderCircle className="size-4 animate-spin" />
+          ) : (
+            <RotateCw className="size-4" />
+          )}
         </button>
         <button
           type="button"
-          onClick={() => onRotate(0)}
-          disabled={rotating || ocrPending || rotation === 0}
+          onClick={() => handleRotate("reset", 0)}
+          disabled={rotationBusy || rotation === 0}
+          aria-busy={pendingRotation === "reset"}
           aria-label="Reset page rotation"
-          title={ocrPending ? "Wait for OCR to finish" : "Reset rotation"}
-          className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+          title={
+            pendingRotation === "reset"
+              ? "Rotating page…"
+              : ocrPending
+                ? "Wait for OCR to finish"
+                : "Reset rotation"
+          }
+          className={cn(
+            "grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40",
+            pendingRotation === "reset" && "text-accent disabled:opacity-100",
+          )}
         >
-          <Undo2 className="size-4" />
+          {pendingRotation === "reset" ? (
+            <LoaderCircle className="size-4 animate-spin" />
+          ) : (
+            <Undo2 className="size-4" />
+          )}
         </button>
         <span className="mx-0.5 h-5 w-px bg-line-soft" aria-hidden="true" />
         <button
@@ -505,6 +565,15 @@ function PreviewImage({
         </button>
       </div>
 
+      {pendingRotation && !ocrPending && !ocrError ? (
+        <div
+          aria-live="polite"
+          className="absolute bottom-2 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#b7d2df] bg-[#f1f7fa]/95 px-3 py-1.5 text-[10.5px] font-medium text-info shadow-card backdrop-blur-[2px]"
+        >
+          <LoaderCircle className="size-3.5 animate-spin" />
+          Rotating page…
+        </div>
+      ) : null}
       {ocrPending ? (
         <div className="absolute bottom-2 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#b7d2df] bg-[#f1f7fa]/95 px-3 py-1.5 text-[10.5px] font-medium text-info shadow-card backdrop-blur-[2px]">
           <LoaderCircle className="size-3.5 animate-spin" />
