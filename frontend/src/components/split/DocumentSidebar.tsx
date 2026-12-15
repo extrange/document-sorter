@@ -1,11 +1,12 @@
-import type { MouseEvent, ReactNode } from "react";
-import { ArrowDown, ArrowUp, Combine, Plus, Scissors, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, Combine, Plus, Scissors, Search, Trash2, X } from "lucide-react";
 import type { Segment } from "@/api/types";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Thumbnail } from "@/components/ui/Thumbnail";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { segmentColor } from "@/lib/colors";
+import { filterAndSortDocuments, type DocumentSort } from "@/lib/documentSearch";
 import type { SplitAnalysis } from "@/lib/split";
 import { cn, formatCompactRanges } from "@/lib/utils";
 
@@ -15,6 +16,9 @@ interface DocumentSidebarProps {
   analysis: SplitAnalysis;
   imageVersion?: string;
   selectedDocumentId?: string;
+  activeDocumentId?: string | null;
+  focusDocumentId?: string | null;
+  focusToken?: number;
   showHeader?: boolean;
   onSelectDocument: (documentId: string) => void;
   onAdd: () => void;
@@ -25,12 +29,18 @@ interface DocumentSidebarProps {
   onSplitFirst: (documentId: string) => void;
 }
 
+const ROW_GAP = 8;
+const OVERSCAN_PX = 640;
+
 export function DocumentSidebar({
   documentId,
   documents,
   analysis,
   imageVersion,
   selectedDocumentId,
+  activeDocumentId,
+  focusDocumentId,
+  focusToken = 0,
   showHeader = true,
   onSelectDocument,
   onAdd,
@@ -40,8 +50,94 @@ export function DocumentSidebar({
   onDelete,
   onSplitFirst,
 }: DocumentSidebarProps) {
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<DocumentSort>("source");
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(480);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const visible = useMemo(
+    () => filterAndSortDocuments(documents, query, sort),
+    [documents, query, sort],
+  );
+
+  const metrics = useMemo(() => {
+    return visible.reduce<
+      Array<{
+        document: Segment;
+        index: number;
+        offset: number;
+        height: number;
+        expanded: boolean;
+        pages: number[];
+      }>
+    >((rows, { document, index }) => {
+      const pages = analysis.pagesForDocument.get(document.id) ?? [];
+      const expanded = selectedDocumentId === document.id || activeDocumentId === document.id;
+      const height = expanded ? (pages.length ? 152 : 140) : 58;
+      const previous = rows[rows.length - 1];
+      const offset = previous ? previous.offset + previous.height + ROW_GAP : 0;
+      return [...rows, { document, index, offset, height, expanded, pages }];
+    }, []);
+  }, [visible, analysis, selectedDocumentId, activeDocumentId]);
+
+  const totalHeight = metrics.length
+    ? metrics[metrics.length - 1].offset + metrics[metrics.length - 1].height
+    : 0;
+
+  const { startIndex, endIndex } = useMemo(() => {
+    if (!metrics.length) return { startIndex: 0, endIndex: -1 };
+    const windowTop = scrollTop - OVERSCAN_PX;
+    const windowBottom = scrollTop + viewportHeight + OVERSCAN_PX;
+    let start = metrics.findIndex((metric) => metric.offset + metric.height > windowTop);
+    if (start < 0) start = metrics.length - 1;
+    let end = start;
+    while (end + 1 < metrics.length && metrics[end + 1].offset < windowBottom) end += 1;
+    return { startIndex: start, endIndex: end };
+  }, [metrics, scrollTop, viewportHeight]);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const update = () => setViewportHeight(Math.max(160, list.clientHeight));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
+
+  const scrollToDocument = (targetId: string | undefined | null, center: boolean) => {
+    if (!targetId) return;
+    const list = listRef.current;
+    const metricIndex = metrics.findIndex((metric) => metric.document.id === targetId);
+    if (!list || metricIndex < 0) return;
+    const metric = metrics[metricIndex];
+    const top = metric.offset;
+    const bottom = metric.offset + metric.height;
+    if (!center && top >= list.scrollTop && bottom <= list.scrollTop + list.clientHeight) return;
+    const nextTop = center ? top - list.clientHeight / 2 + metric.height / 2 : top - 12;
+    list.scrollTo({ top: Math.max(0, nextTop), behavior: "auto" });
+  };
+
+  useEffect(() => {
+    scrollToDocument(selectedDocumentId, false);
+    // metrics changes with rename/selection; scroll only when the target selection changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDocumentId]);
+
+  useEffect(() => {
+    if (!focusToken) return;
+    scrollToDocument(focusDocumentId, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusToken]);
+
+  const resetScroll = () => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+    setScrollTop(0);
+  };
+
   return (
-    <aside className="min-w-0">
+    <aside className="flex h-full min-h-0 flex-col">
       {showHeader ? (
         <div className="mb-2.5 flex items-end justify-between gap-2 px-0.5">
           <div>
@@ -54,179 +150,119 @@ export function DocumentSidebar({
                 : "Create the first output document."}
             </p>
           </div>
-          <span className="inline-flex size-6 items-center justify-center rounded-full border border-line bg-surface text-[10px] font-semibold tabular-nums text-ink-soft">
+          <span className="inline-flex size-6 items-center justify-center rounded-full border border-line bg-surface px-1 text-[10px] font-semibold tabular-nums text-ink-soft">
             {documents.length}
           </span>
         </div>
       ) : null}
 
-      <div className="space-y-2">
-        {documents.map((document, index) => {
-          const color = segmentColor(index);
-          const selected = selectedDocumentId === document.id;
-          const pages = analysis.pagesForDocument.get(document.id) ?? [];
-          const previewPages = pages.slice(0, 5);
-          return (
-            <div
-              key={document.id}
-              onClick={() => onSelectDocument(document.id)}
-              style={{
-                borderLeftColor: color.solid,
-                boxShadow: selected ? `inset 3px 0 0 ${color.solid}` : undefined,
+      <div className="mb-2 space-y-1.5 px-0.5">
+        <div className="flex h-8 items-center gap-2 rounded-md border border-line bg-surface px-2 shadow-[0_1px_1px_rgb(60_50_30/0.03)]">
+          <Search className="size-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
+          <input
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              resetScroll();
+            }}
+            placeholder="Search title, page or #"
+            aria-label="Search subdocuments"
+            className="min-w-0 flex-1 bg-transparent text-[11.5px] text-ink placeholder:text-ink-faint focus:outline-none"
+          />
+          {query ? (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                resetScroll();
               }}
-              className={cn(
-                "group cursor-pointer rounded-lg border border-l-[3px] border-line bg-surface p-2.5 shadow-[0_1px_1px_rgb(60_50_30/0.03)] transition-[border-color,background-color,box-shadow]",
-                selected
-                  ? "border-[#bfb6a4] bg-[#fcf9f1]"
-                  : "hover:border-[#d2c9b8] hover:bg-[#fdfbf5]",
-              )}
+              aria-label="Clear subdocument search"
+              className="grid size-5 shrink-0 place-items-center rounded text-ink-faint hover:bg-paper-deep hover:text-ink"
             >
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onSelectDocument(document.id);
-                  }}
-                  aria-pressed={selected}
-                  aria-label={`Filter the page grid to ${document.title || `Document ${index + 1}`}`}
-                  className="grid size-6 shrink-0 place-items-center rounded-md text-[10px] font-bold text-white shadow-[0_1px_2px_rgb(60_50_30/0.18)] transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                  style={{ backgroundColor: color.solid }}
-                >
-                  {index + 1}
-                </button>
-                <input
-                  value={document.title}
-                  aria-label={`Title for subdocument ${index + 1}`}
-                  onClick={(event) => event.stopPropagation()}
-                  onChange={(event) => onRename(document.id, event.target.value)}
-                  onBlur={() => {
-                    if (!document.title.trim()) onRename(document.id, `Document ${index + 1}`);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === "Escape") {
-                      event.currentTarget.blur();
-                    }
-                  }}
-                  className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-[12.5px] font-semibold text-ink transition-colors hover:border-line-soft focus:border-[#b9d7ce] focus:bg-surface focus:outline-none"
-                  placeholder={`Document ${index + 1}`}
-                />
-                <span className="shrink-0 rounded-full bg-paper-deep px-1.5 py-0.5 text-[9.5px] font-medium tabular-nums text-ink-soft">
-                  {pages.length}
-                </span>
-              </div>
-
-              <div className="mt-1 flex min-h-[16px] items-center gap-1.5 pl-8">
-                <p
-                  className="truncate text-[9.5px] leading-4 tabular-nums text-ink-faint"
-                  title={formatCompactRanges(pages, 12)}
-                >
-                  {pages.length ? formatCompactRanges(pages, 4) : "No pages assigned"}
-                </p>
-                {pages.length === 0 ? (
-                  <Badge tone="warn" className="px-1.5 py-0 text-[9px]">
-                    Empty
-                  </Badge>
-                ) : null}
-              </div>
-
-              {previewPages.length ? (
-                <div className="mt-2 flex items-center gap-1 overflow-hidden pl-8">
-                  {previewPages.map((page) => (
-                    <Thumbnail
-                      key={page}
-                      documentId={documentId}
-                      page={page}
-                      version={imageVersion}
-                      alt={`${document.title || "Document"} page ${page}`}
-                      className="page-paper h-[42px] w-[33px] shrink-0 rounded-[2px] border border-[#e1dbcf]"
-                    />
-                  ))}
-                  {pages.length > previewPages.length ? (
-                    <span className="ml-1 text-[9px] tabular-nums text-ink-faint">
-                      +{pages.length - previewPages.length}
-                    </span>
-                  ) : null}
-                </div>
-              ) : (
-                <div className="ml-8 mt-2 rounded border border-dashed border-[#dbd3c2] px-2 py-1.5 text-[9.5px] leading-4 text-ink-faint">
-                  Select pages below, then assign them here.
-                </div>
-              )}
-
-              <div className="mt-2 flex items-center gap-0.5 border-t border-line-soft pl-7 pt-1.5">
-                <SidebarAction
-                  label="Move up"
-                  disabled={index === 0}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onMove(document.id, -1);
-                  }}
-                >
-                  <ArrowUp className="size-3" />
-                </SidebarAction>
-                <SidebarAction
-                  label="Move down"
-                  disabled={index === documents.length - 1}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onMove(document.id, 1);
-                  }}
-                >
-                  <ArrowDown className="size-3" />
-                </SidebarAction>
-                <SidebarAction
-                  label="Merge with next"
-                  disabled={index === documents.length - 1}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onMerge(document.id);
-                  }}
-                >
-                  <Combine className="size-3" />
-                </SidebarAction>
-                <SidebarAction
-                  label="Separate first page"
-                  disabled={pages.length < 2}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onSplitFirst(document.id);
-                  }}
-                >
-                  <Scissors className="size-3" />
-                </SidebarAction>
-                <SidebarAction
-                  label="Delete subdocument"
-                  danger
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onDelete(document);
-                  }}
-                  className="ml-auto"
-                >
-                  <Trash2 className="size-3" />
-                </SidebarAction>
-              </div>
-            </div>
-          );
-        })}
-
-        {!documents.length ? (
-          <div className="rounded-lg border border-dashed border-[#d8cfbd] bg-surface-muted px-3 py-5 text-center">
-            <p className="text-[11px] font-medium text-ink-soft">No subdocuments yet</p>
-            <p className="mt-1 text-[10px] leading-4 text-ink-faint">
-              Add a document, select pages in the grid, then assign them to it.
-            </p>
-          </div>
-        ) : null}
-
-        <Button variant="secondary" size="sm" className="w-full justify-start" onClick={onAdd}>
-          <Plus className="size-3.5" />
-          Add subdocument
-        </Button>
+              <X className="size-3" />
+            </button>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <label htmlFor="document-sort" className="sr-only">
+            Sort subdocuments
+          </label>
+          <select
+            id="document-sort"
+            value={sort}
+            onChange={(event) => {
+              setSort(event.target.value as DocumentSort);
+              resetScroll();
+            }}
+            className="h-7 min-w-0 flex-1 rounded-md border border-line bg-surface px-1.5 text-[11px] text-ink-soft shadow-[0_1px_1px_rgb(60_50_30/0.03)] focus:outline-none focus:ring-2 focus:ring-accent/30"
+          >
+            <option value="source">Source order</option>
+            <option value="title">Title A–Z</option>
+            <option value="pages-desc">Most pages</option>
+            <option value="pages-asc">Fewest pages</option>
+          </select>
+          <span className="shrink-0 text-[9.5px] tabular-nums text-ink-faint">
+            {visible.length.toLocaleString()} shown
+          </span>
+        </div>
       </div>
 
-      <div className="mt-3 rounded-lg border border-line-soft bg-surface-muted px-3 py-2.5">
+      <div
+        ref={listRef}
+        onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1"
+        aria-label="Subdocuments"
+      >
+        {metrics.length ? (
+          <div className="relative" style={{ height: totalHeight }}>
+            {metrics.slice(startIndex, endIndex + 1).map((metric) => (
+              <SidebarRow
+                key={metric.document.id}
+                documentId={documentId}
+                document={metric.document}
+                index={metric.index}
+                pages={metric.pages}
+                expanded={metric.expanded}
+                selected={selectedDocumentId === metric.document.id}
+                active={activeDocumentId === metric.document.id}
+                imageVersion={imageVersion}
+                isFirst={metric.index === 0}
+                isLast={metric.index === documents.length - 1}
+                style={{ top: metric.offset, height: metric.height }}
+                onSelectDocument={onSelectDocument}
+                onRename={onRename}
+                onMerge={onMerge}
+                onMove={onMove}
+                onDelete={onDelete}
+                onSplitFirst={onSplitFirst}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-lg border border-dashed border-[#d8cfbd] bg-surface-muted px-3 py-5 text-center">
+            <p className="text-[11px] font-medium text-ink-soft">
+              {documents.length ? "No subdocuments match" : "No subdocuments yet"}
+            </p>
+            <p className="mt-1 text-[10px] leading-4 text-ink-faint">
+              {documents.length
+                ? "Try a different title, page number, or document number."
+                : "Add a document, select pages in the grid, then assign them to it."}
+            </p>
+          </div>
+        )}
+      </div>
+
+      <Button
+        variant="secondary"
+        size="sm"
+        className="mt-2 w-full shrink-0 justify-start"
+        onClick={onAdd}
+      >
+        <Plus className="size-3.5" />
+        Add subdocument
+      </Button>
+
+      <div className="mt-3 shrink-0 rounded-lg border border-line-soft bg-surface-muted px-3 py-2.5">
         <p className="text-[9.5px] leading-4 text-ink-soft">
           <span className="font-semibold text-ink">{analysis.assignedCount.toLocaleString()}</span>{" "}
           assigned · <span className="font-semibold text-ink">{analysis.excludedCount}</span>{" "}
@@ -242,6 +278,195 @@ export function DocumentSidebar({
         </p>
       </div>
     </aside>
+  );
+}
+
+function SidebarRow({
+  documentId,
+  document,
+  index,
+  pages,
+  expanded,
+  selected,
+  active,
+  imageVersion,
+  isFirst,
+  isLast,
+  style,
+  onSelectDocument,
+  onRename,
+  onMerge,
+  onMove,
+  onDelete,
+  onSplitFirst,
+}: {
+  documentId: string;
+  document: Segment;
+  index: number;
+  pages: number[];
+  expanded: boolean;
+  selected: boolean;
+  active: boolean;
+  imageVersion?: string;
+  isFirst: boolean;
+  isLast: boolean;
+  style: { top: number; height: number };
+  onSelectDocument: (documentId: string) => void;
+  onRename: (documentId: string, title: string) => void;
+  onMerge: (documentId: string) => void;
+  onMove: (documentId: string, direction: -1 | 1) => void;
+  onDelete: (document: Segment) => void;
+  onSplitFirst: (documentId: string) => void;
+}) {
+  const color = segmentColor(index);
+  const previewPages = pages.slice(0, 5);
+  const label = document.title || `Document ${index + 1}`;
+
+  return (
+    <div
+      onClick={() => onSelectDocument(document.id)}
+      style={{ ...style, borderLeftColor: color.solid }}
+      className={cn(
+        "group absolute inset-x-0 cursor-pointer overflow-hidden rounded-lg border border-l-[3px] border-line bg-surface p-2.5 shadow-[0_1px_1px_rgb(60_50_30/0.03)] transition-[border-color,background-color]",
+        selected || active
+          ? "border-[#bfb6a4] bg-[#fcf9f1]"
+          : "hover:border-[#d2c9b8] hover:bg-[#fdfbf5]",
+      )}
+    >
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onSelectDocument(document.id);
+          }}
+          aria-pressed={selected}
+          aria-label={`Filter the page grid to ${label}`}
+          className="grid size-6 shrink-0 place-items-center rounded-md text-[10px] font-bold text-white shadow-[0_1px_2px_rgb(60_50_30/0.18)] transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          style={{ backgroundColor: color.solid }}
+        >
+          {index + 1}
+        </button>
+        <input
+          value={document.title}
+          aria-label={`Title for subdocument ${index + 1}`}
+          onClick={(event) => event.stopPropagation()}
+          onChange={(event) => onRename(document.id, event.target.value)}
+          onBlur={() => {
+            if (!document.title.trim()) onRename(document.id, `Document ${index + 1}`);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
+          }}
+          className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-[12.5px] font-semibold text-ink transition-colors hover:border-line-soft focus:border-[#b9d7ce] focus:bg-surface focus:outline-none"
+          placeholder={`Document ${index + 1}`}
+        />
+        {active && !selected ? (
+          <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-wide text-accent-strong">
+            Viewing
+          </span>
+        ) : null}
+        <span className="shrink-0 rounded-full bg-paper-deep px-1.5 py-0.5 text-[9.5px] font-medium tabular-nums text-ink-soft">
+          {pages.length}
+        </span>
+      </div>
+
+      <div className="mt-1 flex h-4 items-center gap-1.5 pl-8">
+        <p
+          className="min-w-0 truncate text-[9.5px] leading-4 tabular-nums text-ink-faint"
+          title={formatCompactRanges(pages, 12)}
+        >
+          {pages.length ? formatCompactRanges(pages, 4) : "No pages assigned"}
+        </p>
+        {pages.length === 0 ? (
+          <Badge tone="warn" className="shrink-0 px-1.5 py-0 text-[9px]">
+            Empty
+          </Badge>
+        ) : null}
+      </div>
+
+      {expanded ? (
+        <>
+          {previewPages.length ? (
+            <div className="mt-2 flex items-center gap-1 overflow-hidden pl-8">
+              {previewPages.map((page) => (
+                <Thumbnail
+                  key={page}
+                  documentId={documentId}
+                  page={page}
+                  version={imageVersion}
+                  alt={`${label} page ${page}`}
+                  className="page-paper h-[42px] w-[33px] shrink-0 rounded-[2px] border border-[#e1dbcf]"
+                />
+              ))}
+              {pages.length > previewPages.length ? (
+                <span className="ml-1 text-[9px] tabular-nums text-ink-faint">
+                  +{pages.length - previewPages.length}
+                </span>
+              ) : null}
+            </div>
+          ) : (
+            <div className="ml-8 mt-2 rounded border border-dashed border-[#dbd3c2] px-2 py-1.5 text-[9.5px] leading-4 text-ink-faint">
+              Select pages below, then assign them here.
+            </div>
+          )}
+
+          <div className="mt-2 flex items-center gap-0.5 border-t border-line-soft pl-7 pt-1.5">
+            <SidebarAction
+              label="Move up"
+              disabled={isFirst}
+              onClick={(event) => {
+                event.stopPropagation();
+                onMove(document.id, -1);
+              }}
+            >
+              <ArrowUp className="size-3" />
+            </SidebarAction>
+            <SidebarAction
+              label="Move down"
+              disabled={isLast}
+              onClick={(event) => {
+                event.stopPropagation();
+                onMove(document.id, 1);
+              }}
+            >
+              <ArrowDown className="size-3" />
+            </SidebarAction>
+            <SidebarAction
+              label="Merge with next"
+              disabled={isLast}
+              onClick={(event) => {
+                event.stopPropagation();
+                onMerge(document.id);
+              }}
+            >
+              <Combine className="size-3" />
+            </SidebarAction>
+            <SidebarAction
+              label="Separate first page"
+              disabled={pages.length < 2}
+              onClick={(event) => {
+                event.stopPropagation();
+                onSplitFirst(document.id);
+              }}
+            >
+              <Scissors className="size-3" />
+            </SidebarAction>
+            <SidebarAction
+              label="Delete subdocument"
+              danger
+              onClick={(event) => {
+                event.stopPropagation();
+                onDelete(document);
+              }}
+              className="ml-auto"
+            >
+              <Trash2 className="size-3" />
+            </SidebarAction>
+          </div>
+        </>
+      ) : null}
+    </div>
   );
 }
 
@@ -268,7 +493,7 @@ function SidebarAction({
         disabled={disabled}
         aria-label={label}
         className={cn(
-          "grid size-6 place-items-center rounded text-ink-faint transition-colors hover:bg-paper-deep hover:text-ink disabled:pointer-events-none disabled:opacity-30",
+          "grid size-6 shrink-0 place-items-center rounded text-ink-faint transition-colors hover:bg-paper-deep hover:text-ink disabled:pointer-events-none disabled:opacity-30",
           danger && "hover:bg-danger-soft hover:text-danger",
           className,
         )}

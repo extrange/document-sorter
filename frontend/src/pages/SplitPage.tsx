@@ -18,7 +18,13 @@ import { PageGrid } from "@/components/split/PageGrid";
 import { PagePreviewDialog } from "@/components/split/PagePreviewDialog";
 import { SelectionBar } from "@/components/split/SelectionBar";
 import { SplitSubheader } from "@/components/split/SplitSubheader";
-import type { SplitFilter, SplitView } from "@/components/split/types";
+import {
+  PAGE_CARD_SIZE_STORAGE_KEY,
+  isPageCardSize,
+  type PageCardSize,
+  type SplitFilter,
+  type SplitView,
+} from "@/components/split/types";
 import { ValidationDialog } from "@/components/split/ValidationDialog";
 import { YamlDialog } from "@/components/split/YamlDialog";
 import { Badge } from "@/components/ui/Badge";
@@ -78,7 +84,25 @@ export function SplitPage() {
   const [deleteTarget, setDeleteTarget] = useState<Segment | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
+  const [cardSize, setCardSize] = useState<PageCardSize>(() => {
+    try {
+      const stored = window.localStorage.getItem(PAGE_CARD_SIZE_STORAGE_KEY);
+      return isPageCardSize(stored) ? stored : "small";
+    } catch {
+      return "small";
+    }
+  });
+  const [currentPage, setCurrentPage] = useState<number | null>(null);
+  const [activeDocumentId, setActiveDocumentId] = useState<string | null>(null);
+  const [sidebarFocus, setSidebarFocus] = useState<{
+    documentId: string | null;
+    token: number;
+  }>({ documentId: null, token: 0 });
   const seenSaveError = useRef<string | null>(null);
+  const viewportContextRef = useRef<{ page: number | null; documentId: string | null }>({
+    page: null,
+    documentId: null,
+  });
 
   const doc = query.data;
   const pageCount = doc?.page_count ?? 0;
@@ -110,6 +134,22 @@ export function SplitPage() {
       : filter;
   const selectedDocumentId =
     effectiveFilter.kind === "document" ? effectiveFilter.documentId : undefined;
+  const currentDocument = activeDocumentId
+    ? (documents.find((item) => item.id === activeDocumentId) ?? null)
+    : null;
+  const currentDocumentIndex = currentDocument
+    ? documents.findIndex((item) => item.id === currentDocument.id)
+    : selectedDocumentId
+      ? documents.findIndex((item) => item.id === selectedDocumentId)
+      : -1;
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PAGE_CARD_SIZE_STORAGE_KEY, cardSize);
+    } catch {
+      // Card size persistence is optional.
+    }
+  }, [cardSize]);
 
   useEffect(() => {
     const register = workspace?.registerFlush;
@@ -152,8 +192,67 @@ export function SplitPage() {
   const jumpToPage = useCallback((page: number) => {
     setView("source");
     setFilter({ kind: "all" });
+    setCurrentPage(page);
+    viewportContextRef.current = { page, documentId: viewportContextRef.current.documentId };
     setJumpTarget({ page, token: Date.now() });
   }, []);
+
+  const handleViewportChange = useCallback(
+    ({ page, documentId }: { page: number | null; documentId: string | null }) => {
+      const previous = viewportContextRef.current;
+      if (previous.page === page && previous.documentId === documentId) return;
+      viewportContextRef.current = { page, documentId };
+      setCurrentPage(page);
+      setActiveDocumentId(documentId);
+    },
+    [],
+  );
+
+  const jumpToDocument = (documentId: string) => {
+    const target = documents.find((item) => item.id === documentId);
+    if (!target) return;
+    const pages = analysis?.pagesForDocument.get(documentId) ?? target.pages;
+    const firstPage = pages.length ? Math.min(...pages) : null;
+    setActiveDocumentId(documentId);
+    setSidebarFocus((current) => ({ documentId, token: current.token + 1 }));
+    setCurrentPage(firstPage);
+    viewportContextRef.current = { page: firstPage, documentId };
+    if (firstPage != null) {
+      setView("source");
+      setFilter({ kind: "all" });
+      setJumpTarget({ page: firstPage, token: Date.now() });
+    } else {
+      setView("source");
+      setFilter({ kind: "document", documentId });
+    }
+  };
+
+  const jumpToAdjacentDocument = (direction: -1 | 1) => {
+    if (!documents.length) return;
+    const baseIndex = currentDocumentIndex >= 0 ? currentDocumentIndex : direction > 0 ? -1 : 0;
+    const nextIndex = Math.min(documents.length - 1, Math.max(0, baseIndex + direction));
+    const target = documents[nextIndex];
+    if (target) jumpToDocument(target.id);
+  };
+
+  const selectPage = (page: number) => {
+    setSelectedPages(new Set([page]));
+    setAnchorPage(page);
+  };
+
+  const selectRangeToPage = (page: number) => {
+    if (anchorPage == null) {
+      selectPage(page);
+      return;
+    }
+    const from = Math.min(anchorPage, page);
+    const to = Math.max(anchorPage, page);
+    setSelectedPages((current) => {
+      const next = new Set(current);
+      for (let candidate = from; candidate <= to; candidate += 1) next.add(candidate);
+      return next;
+    });
+  };
 
   const handlePageClick = (page: number, event: MouseEvent<HTMLButtonElement>) => {
     const additive = event.metaKey || event.ctrlKey;
@@ -208,8 +307,12 @@ export function SplitPage() {
     clearSelection();
   };
 
+  const restorePages = (pages: number[]) => {
+    update((current) => restoreExcludedPages(current, pages));
+  };
+
   const restorePage = (page: number) => {
-    update((current) => restoreExcludedPages(current, [page]));
+    restorePages([page]);
   };
 
   const assignSelection = (documentId: string) => {
@@ -430,6 +533,14 @@ export function SplitPage() {
         onRetrySave={retrySave}
         view={view}
         onViewChange={setView}
+        cardSize={cardSize}
+        onCardSizeChange={setCardSize}
+        currentPage={currentPage}
+        currentDocument={currentDocument}
+        currentDocumentIndex={currentDocumentIndex}
+        onJumpDocument={jumpToDocument}
+        onPreviousDocument={() => jumpToAdjacentDocument(-1)}
+        onNextDocument={() => jumpToAdjacentDocument(1)}
         filter={effectiveFilter}
         onFilterChange={setFilter}
         onJump={jumpToPage}
@@ -448,13 +559,16 @@ export function SplitPage() {
         )}
       >
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-[288px_minmax(0,1fr)]">
-          <div className="hidden xl:block">
+          <div className="hidden xl:block xl:self-start xl:sticky xl:top-[238px] xl:h-[calc(100vh-254px)]">
             <DocumentSidebar
               documentId={doc.id}
               documents={documents}
               analysis={analysis}
               imageVersion={imageVersion}
               selectedDocumentId={selectedDocumentId}
+              activeDocumentId={activeDocumentId}
+              focusDocumentId={sidebarFocus.documentId}
+              focusToken={sidebarFocus.token}
               onSelectDocument={selectDocument}
               onAdd={addDocument}
               onRename={renameDocument}
@@ -479,7 +593,8 @@ export function SplitPage() {
                 ) : null}
               </div>
               <p className="hidden text-[10px] text-ink-faint md:block">
-                Click to select · Shift for a range · ⌘/Ctrl to add · double-click to preview
+                Click to select · Shift for a range · ⌘/Ctrl to add · right-click for actions ·
+                double-click to preview
               </p>
             </div>
 
@@ -511,10 +626,22 @@ export function SplitPage() {
               pageCount={pageCount}
               imageVersion={imageVersion}
               pageOcr={doc.page_ocr}
+              pageRotations={pageRotations}
               view={view}
               filter={effectiveFilter}
               selectedPages={selectedPages}
               activePage={jumpTarget?.page ?? null}
+              cardSize={cardSize}
+              anchorPage={anchorPage}
+              onViewportChange={handleViewportChange}
+              onSelectPage={selectPage}
+              onSelectRangeToPage={selectRangeToPage}
+              onAssignSelectedToDocument={assignSelection}
+              onMoveSelectedToNewDocument={moveSelectionToNew}
+              onExcludeSelectedPages={excludeSelection}
+              onUnassignSelectedPages={unassignSelection}
+              onRotateSelectedPages={rotateSelection}
+              onRestorePages={restorePages}
               onPageClick={handlePageClick}
               onPreview={setPreviewPage}
               onSplit={splitAt}
@@ -551,6 +678,9 @@ export function SplitPage() {
         analysis={analysis}
         imageVersion={imageVersion}
         selectedDocumentId={selectedDocumentId}
+        activeDocumentId={activeDocumentId}
+        focusDocumentId={sidebarFocus.documentId}
+        focusToken={sidebarFocus.token}
         onSelectDocument={selectDocument}
         onAdd={addDocument}
         onRename={renameDocument}

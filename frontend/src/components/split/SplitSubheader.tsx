@@ -4,12 +4,18 @@ import {
   ArrowRight,
   Ban,
   Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CircleDashed,
   Copy,
   FileDown,
   FileUp,
+  Grid2X2,
+  Grid3X3,
   LayoutGrid,
   LoaderCircle,
+  Maximize2,
   PanelLeft,
   Rows3,
   ShieldCheck,
@@ -19,7 +25,8 @@ import {
 import type { Segment } from "@/api/types";
 import type { SplitSaveStatus } from "@/hooks/useSplitDraft";
 import { CoverageRibbon } from "@/components/split/CoverageRibbon";
-import type { SplitFilter, SplitView } from "@/components/split/types";
+import { DocumentPicker } from "@/components/split/DocumentPicker";
+import type { PageCardSize, SplitFilter, SplitView } from "@/components/split/types";
 import { Button } from "@/components/ui/Button";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { segmentColor } from "@/lib/colors";
@@ -35,6 +42,14 @@ interface SplitSubheaderProps {
   onRetrySave: () => void;
   view: SplitView;
   onViewChange: (view: SplitView) => void;
+  cardSize: PageCardSize;
+  onCardSizeChange: (size: PageCardSize) => void;
+  currentPage: number | null;
+  currentDocument: Segment | null;
+  currentDocumentIndex: number;
+  onJumpDocument: (documentId: string) => void;
+  onPreviousDocument: () => void;
+  onNextDocument: () => void;
   filter: SplitFilter;
   onFilterChange: (filter: SplitFilter) => void;
   onJump: (page: number) => void;
@@ -75,6 +90,14 @@ export function SplitSubheader({
   onRetrySave,
   view,
   onViewChange,
+  cardSize,
+  onCardSizeChange,
+  currentPage,
+  currentDocument,
+  currentDocumentIndex,
+  onJumpDocument,
+  onPreviousDocument,
+  onNextDocument,
   filter,
   onFilterChange,
   onJump,
@@ -190,6 +213,98 @@ export function SplitSubheader({
           className="mt-2"
         />
 
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+          <div className="flex min-w-0 items-center gap-1.5" aria-live="polite">
+            <span
+              className="size-2 shrink-0 rounded-full"
+              style={{
+                backgroundColor: currentDocument
+                  ? segmentColor(currentDocumentIndex).solid
+                  : currentPage && analysis.excludedSet.has(currentPage)
+                    ? "#b3aa98"
+                    : "#cfc7b7",
+              }}
+              aria-hidden="true"
+            />
+            <span className="truncate text-[10.5px] text-ink-soft">
+              {currentPage ? (
+                <>
+                  <span className="font-semibold tabular-nums text-ink">
+                    Page {currentPage.toLocaleString()}
+                  </span>
+                  {currentDocument ? (
+                    <>
+                      {" · #"}
+                      {(currentDocumentIndex + 1).toLocaleString()}{" "}
+                      {currentDocument.title || "Untitled"}
+                    </>
+                  ) : analysis.excludedSet.has(currentPage) ? (
+                    " · Excluded"
+                  ) : (
+                    " · Unassigned"
+                  )}
+                </>
+              ) : (
+                "Scroll to see the current page"
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={onPreviousDocument}
+              disabled={!documents.length || currentDocumentIndex <= 0}
+              aria-label="Previous subdocument"
+              title="Previous subdocument"
+              className="grid size-6 shrink-0 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:pointer-events-none disabled:opacity-35"
+            >
+              <ChevronLeft className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onNextDocument}
+              disabled={
+                !documents.length ||
+                currentDocumentIndex < 0 ||
+                currentDocumentIndex >= documents.length - 1
+              }
+              aria-label="Next subdocument"
+              title="Next subdocument"
+              className="grid size-6 shrink-0 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:pointer-events-none disabled:opacity-35"
+            >
+              <ChevronRight className="size-3.5" />
+            </button>
+          </div>
+
+          <div className="ml-auto flex items-center gap-1.5">
+            <span className="hidden text-[10px] font-medium text-ink-faint sm:inline">
+              Page cards
+            </span>
+            <div
+              className="inline-flex rounded-lg border border-line bg-surface p-0.5 shadow-[0_1px_1px_rgb(60_50_30/0.03)]"
+              role="group"
+              aria-label="Page card size"
+            >
+              <CardSizeButton
+                active={cardSize === "small"}
+                icon={<Grid3X3 className="size-3.5" />}
+                label="Small cards"
+                onClick={() => onCardSizeChange("small")}
+              />
+              <CardSizeButton
+                active={cardSize === "medium"}
+                icon={<Grid2X2 className="size-3.5" />}
+                label="Medium cards"
+                onClick={() => onCardSizeChange("medium")}
+              />
+              <CardSizeButton
+                active={cardSize === "large"}
+                icon={<Maximize2 className="size-3.5" />}
+                label="Large cards"
+                onClick={() => onCardSizeChange("large")}
+              />
+            </div>
+          </div>
+        </div>
+
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap items-center gap-1">
             <FilterChip
@@ -264,6 +379,20 @@ export function SplitSubheader({
               </button>
             </div>
 
+            <DocumentPicker
+              documents={documents}
+              onSelect={onJumpDocument}
+              heading="Jump to subdocument"
+              triggerTitle="Jump to a subdocument"
+              triggerClassName="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 text-[10.5px] font-medium text-ink-soft shadow-[0_1px_1px_rgb(60_50_30/0.03)] transition-colors hover:border-[#c7bead] hover:text-ink disabled:pointer-events-none disabled:opacity-40"
+              triggerLabel={
+                <>
+                  Document
+                  <ChevronDown className="size-3.5" />
+                </>
+              }
+            />
+
             <form onSubmit={submitJump} className="flex items-center gap-1">
               <label htmlFor="jump-page" className="sr-only">
                 Jump to page
@@ -294,6 +423,34 @@ export function SplitSubheader({
         </div>
       </div>
     </div>
+  );
+}
+
+function CardSizeButton({
+  active,
+  icon,
+  label,
+  onClick,
+}: {
+  active: boolean;
+  icon: ReactNode;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className={cn(
+        "grid size-6 place-items-center rounded-md transition-colors",
+        active ? "bg-[#ebe5d8] text-ink shadow-sm" : "text-ink-soft hover:text-ink",
+      )}
+    >
+      {icon}
+    </button>
   );
 }
 

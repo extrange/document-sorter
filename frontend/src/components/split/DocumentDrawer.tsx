@@ -12,6 +12,9 @@ interface DocumentDrawerProps {
   analysis: SplitAnalysis;
   imageVersion?: string;
   selectedDocumentId?: string;
+  activeDocumentId?: string | null;
+  focusDocumentId?: string | null;
+  focusToken?: number;
   onSelectDocument: (documentId: string) => void;
   onAdd: () => void;
   onRename: (documentId: string, title: string) => void;
@@ -33,6 +36,9 @@ export function DocumentDrawer({
   analysis,
   imageVersion,
   selectedDocumentId,
+  activeDocumentId,
+  focusDocumentId,
+  focusToken,
   onSelectDocument,
   onAdd,
   onRename,
@@ -64,13 +70,16 @@ export function DocumentDrawer({
             </Dialog.Close>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3">
+          <div className="min-h-0 flex-1 overflow-hidden px-3 py-3">
             <DocumentSidebar
               documentId={documentId}
               documents={documents}
               analysis={analysis}
               imageVersion={imageVersion}
               selectedDocumentId={selectedDocumentId}
+              activeDocumentId={activeDocumentId}
+              focusDocumentId={focusDocumentId}
+              focusToken={focusToken}
               showHeader={false}
               onSelectDocument={(nextId) => {
                 onSelectDocument(nextId);

@@ -1,4 +1,11 @@
 export type SplitView = "source" | "document";
+export type PageCardSize = "small" | "medium" | "large";
+
+export const PAGE_CARD_SIZE_STORAGE_KEY = "document-sorter.splitter.pageCardSize";
+
+export function isPageCardSize(value: string | null): value is PageCardSize {
+  return value === "small" || value === "medium" || value === "large";
+}
 
 export type SplitFilter =
   | { kind: "all" }
