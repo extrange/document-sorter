@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import {
@@ -30,6 +31,7 @@ import { clamp, cn } from "@/lib/utils";
 
 const ZOOM_LEVELS = [1, 1.25, 1.5, 2, 2.5, 3, 4];
 const PREVIEW_PADDING = 12;
+const WHEEL_ZOOM_THRESHOLD = 24;
 
 interface PagePreviewDialogProps {
   documentId: string;
@@ -110,7 +112,7 @@ export function PagePreviewDialog({
         if (!next) onClose();
       }}
       title={`Page ${page ?? ""}`}
-      description={`${filename} · use ← and → to move between pages`}
+      description={`${filename} · use ← and → for pages · scroll to zoom · drag to pan`}
       className="max-w-6xl"
       contentClassName="overflow-y-auto bg-[#e9e4d8] p-0"
       footer={
@@ -237,6 +239,7 @@ function PreviewImage({
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
   const [layout, setLayout] = useState({ width: 0, maxHeight: 0 });
   const [zoom, setZoom] = useState(1);
+  const [panning, setPanning] = useState(false);
   const imageRef = useRef<HTMLImageElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const pendingAnchorRef = useRef<{
@@ -245,6 +248,15 @@ function PreviewImage({
     x: number;
     y: number;
   } | null>(null);
+  const panRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
+  const wheelAccumulatorRef = useRef(0);
+  const wheelDirectionRef = useRef(0);
 
   useEffect(() => {
     if (failed) return;
@@ -323,9 +335,23 @@ function PreviewImage({
     const viewport = viewportRef.current;
     if (!viewport) return;
     const onWheel = (event: WheelEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.deltaY === 0) return;
+      if (event.deltaY === 0) return;
       event.preventDefault();
-      const next = stepZoom(zoom, event.deltaY < 0 ? 1 : -1);
+      const direction = event.deltaY < 0 ? 1 : -1;
+      if (wheelDirectionRef.current !== direction) {
+        wheelDirectionRef.current = direction;
+        wheelAccumulatorRef.current = 0;
+      }
+      const delta =
+        event.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? event.deltaY * 16
+          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? event.deltaY * 400
+            : event.deltaY;
+      wheelAccumulatorRef.current += Math.abs(delta);
+      if (wheelAccumulatorRef.current < WHEEL_ZOOM_THRESHOLD) return;
+      wheelAccumulatorRef.current = 0;
+      const next = stepZoom(zoom, direction);
       if (next === zoom) return;
       applyZoom(next, { x: event.clientX, y: event.clientY });
     };
@@ -333,8 +359,62 @@ function PreviewImage({
     return () => viewport.removeEventListener("wheel", onWheel);
   }, [zoom, applyZoom, failed]);
 
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (zoom <= 1 || event.button !== 0) return;
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const viewportRect = viewport.getBoundingClientRect();
+    if (
+      event.clientX > viewportRect.left + viewport.clientWidth ||
+      event.clientY > viewportRect.top + viewport.clientHeight
+    ) {
+      return;
+    }
+    panRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      scrollLeft: viewport.scrollLeft,
+      scrollTop: viewport.scrollTop,
+    };
+    setPanning(true);
+    onHoverEnd();
+    try {
+      viewport.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is unavailable for synthetic or already-released pointers.
+    }
+    event.preventDefault();
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const pan = panRef.current;
+    if (!pan || pan.pointerId !== event.pointerId) return;
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    viewport.scrollLeft = pan.scrollLeft - (event.clientX - pan.startX);
+    viewport.scrollTop = pan.scrollTop - (event.clientY - pan.startY);
+    event.preventDefault();
+  };
+
+  const stopPan = () => {
+    if (!panRef.current) return;
+    panRef.current = null;
+    setPanning(false);
+  };
+
+  const endPan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const pan = panRef.current;
+    if (!pan || pan.pointerId !== event.pointerId) return;
+    stopPan();
+    const viewport = viewportRef.current;
+    if (viewport?.hasPointerCapture(event.pointerId)) {
+      viewport.releasePointerCapture(event.pointerId);
+    }
+  };
+
   const handleMouseMove = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (!loaded || !pageText || !imageRef.current) return;
+    if (panRef.current || !loaded || !pageText || !imageRef.current) return;
     const line = lineAtPoint(
       pageText,
       imageRef.current.getBoundingClientRect(),
@@ -398,7 +478,7 @@ function PreviewImage({
           onClick={zoomOut}
           disabled={!fitSize || !canZoomOut}
           aria-label="Zoom out"
-          title="Zoom out (Ctrl/⌘ + scroll)"
+          title="Zoom out (scroll down)"
           className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
         >
           <ZoomOut className="size-4" />
@@ -418,7 +498,7 @@ function PreviewImage({
           onClick={zoomIn}
           disabled={!fitSize || !canZoomIn}
           aria-label="Zoom in"
-          title="Zoom in (Ctrl/⌘ + scroll)"
+          title="Zoom in (scroll up)"
           className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
         >
           <ZoomIn className="size-4" />
@@ -462,7 +542,16 @@ function PreviewImage({
       ) : (
         <div
           ref={viewportRef}
-          className="relative max-h-[52vh] w-full overflow-auto rounded-[2px] md:max-h-[calc(90vh-13rem)]"
+          className={cn(
+            "relative max-h-[52vh] w-full overflow-auto rounded-[2px] md:max-h-[calc(90vh-13rem)]",
+            zoom > 1 && "cursor-grab touch-none select-none",
+            panning && "cursor-grabbing",
+          )}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={endPan}
+          onPointerCancel={endPan}
+          onLostPointerCapture={stopPan}
         >
           <div
             className={cn("flex min-h-[300px]", zoom > 1 ? "w-max min-w-full" : "w-full")}
@@ -480,6 +569,7 @@ function PreviewImage({
                 ref={imageRef}
                 src={previewUrl(documentId, page, imageVersion)}
                 alt={`Page ${page} of the scanned document`}
+                draggable={false}
                 onLoad={(event) => {
                   const target = event.currentTarget;
                   setNaturalSize({ width: target.naturalWidth, height: target.naturalHeight });
