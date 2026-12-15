@@ -46,8 +46,6 @@ interface PageGridProps {
   selectedPages: Set<number>;
   activePage: number | null;
   cardSize?: PageCardSize;
-  scrollTargetPage?: number | null;
-  scrollTargetToken?: number;
   anchorPage?: number | null;
   onViewportChange?: (context: { page: number | null; documentId: string | null }) => void;
   onSelectPage?: (page: number) => void;
@@ -71,7 +69,6 @@ const SECTION_HEADER_HEIGHT = 36;
 const SECTION_EMPTY_HEIGHT = 72;
 const VIRTUAL_OVERSCAN_ROWS = 3;
 const VIRTUAL_OVERSCAN_PX = 800;
-const STICKY_HEADER_OFFSET = 252;
 
 interface PageCardSizeConfig {
   minWidth: number;
@@ -155,7 +152,7 @@ interface ViewportState {
 function viewportProbe(viewport: ViewportState): number {
   const viewportHeight = Math.max(0, viewport.bottom - viewport.top);
   const gridTopOnScreen = -viewport.top;
-  const visibleTop = Math.min(Math.max(gridTopOnScreen, STICKY_HEADER_OFFSET), viewportHeight);
+  const visibleTop = Math.min(Math.max(gridTopOnScreen, 252), viewportHeight);
   const probeOnScreen = (visibleTop + viewportHeight) / 2;
   return viewport.top + probeOnScreen;
 }
@@ -219,8 +216,6 @@ export function PageGrid({
   selectedPages,
   activePage,
   cardSize = "small",
-  scrollTargetPage = null,
-  scrollTargetToken = 0,
   anchorPage = null,
   onViewportChange,
   onSelectPage,
@@ -240,7 +235,6 @@ export function PageGrid({
   const containerRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const handledJumpRef = useRef<number | null>(null);
-  const handledScrollTokenRef = useRef(0);
   const [contextMenu, setContextMenu] = useState<PageContextMenuState | null>(null);
   const [contextAssignOpen, setContextAssignOpen] = useState(false);
   const [contextAssignQuery, setContextAssignQuery] = useState("");
@@ -386,47 +380,6 @@ export function PageGrid({
       contentTop + row * metrics.rowPitch + metrics.cardHeight / 2 - window.innerHeight / 2;
     window.scrollTo({ top: Math.max(0, targetY), behavior: "smooth" });
   }, [activePage, view, viewport.width, sourcePages, metrics]);
-
-  useEffect(() => {
-    if (!scrollTargetToken || handledScrollTokenRef.current === scrollTargetToken) return;
-    if (scrollTargetPage == null || viewport.width <= 0) return;
-    const container = containerRef.current;
-    if (!container) return;
-    const contentTop = container.getBoundingClientRect().top + window.scrollY;
-    const centerOffset = (STICKY_HEADER_OFFSET + window.innerHeight) / 2;
-    let targetY: number | null = null;
-    if (view === "source") {
-      const pageIndex = sourcePages.indexOf(scrollTargetPage);
-      if (pageIndex >= 0) {
-        const row = Math.floor(pageIndex / metrics.columns);
-        targetY = contentTop + row * metrics.rowPitch + metrics.cardHeight / 2 - centerOffset;
-      }
-    } else {
-      const metric = sectionMetrics.find((item) => item.section.pages.includes(scrollTargetPage));
-      if (metric) {
-        const pageIndex = metric.section.pages.indexOf(scrollTargetPage);
-        const row = Math.floor(pageIndex / metrics.columns);
-        targetY =
-          contentTop +
-          metric.offset +
-          SECTION_HEADER_HEIGHT +
-          row * metrics.rowPitch +
-          metrics.cardHeight / 2 -
-          centerOffset;
-      }
-    }
-    if (targetY == null) return;
-    handledScrollTokenRef.current = scrollTargetToken;
-    window.scrollTo({ top: Math.max(0, targetY), behavior: "smooth" });
-  }, [
-    scrollTargetToken,
-    scrollTargetPage,
-    view,
-    viewport.width,
-    sourcePages,
-    sectionMetrics,
-    metrics,
-  ]);
 
   useEffect(() => {
     if (!onViewportChange || viewport.width <= 0) return;
