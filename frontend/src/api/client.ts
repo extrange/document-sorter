@@ -263,8 +263,18 @@ function pageImageUrl(documentId: string, page: number, kind: string, version?: 
   return version ? `${base}?v=${encodeURIComponent(version)}` : base;
 }
 
-export function thumbnailUrl(documentId: string, page: number, version?: string): string {
-  return pageImageUrl(documentId, page, "thumbnail", version);
+export function thumbnailUrl(
+  documentId: string,
+  page: number,
+  version?: string,
+  width?: number,
+): string {
+  const base = `${API_BASE}/documents/${encodeURIComponent(documentId)}/pages/${page}/thumbnail`;
+  const params = new URLSearchParams();
+  if (version) params.set("v", version);
+  if (width) params.set("w", String(width));
+  const query = params.toString();
+  return query ? `${base}?${query}` : base;
 }
 
 export function previewUrl(documentId: string, page: number, version?: string): string {

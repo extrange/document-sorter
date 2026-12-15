@@ -653,6 +653,14 @@ def extract_text_by_page(path: Path) -> list[str]:
         document.close()
 
 
+THUMBNAIL_WIDTH_BUCKETS = (256, 512, 1024)
+
+
+def thumbnail_bucket_directories(root: Path) -> list[Path]:
+    """Per-width thumbnail caches alongside the default ``thumbnails`` directory."""
+    return [root / f"thumbnails-{width}" for width in THUMBNAIL_WIDTH_BUCKETS]
+
+
 def create_thumbnail(
     source: Path,
     page_number: int,

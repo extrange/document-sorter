@@ -18,6 +18,7 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { segmentColor } from "@/lib/colors";
 import { filterAndSortDocuments, type DocumentSort } from "@/lib/documentSearch";
 import type { SplitAnalysis } from "@/lib/split";
+import { hasRealPointerMovement, type PointerPosition } from "@/lib/pointerHover";
 import { cn, formatCompactRanges } from "@/lib/utils";
 
 interface DocumentSidebarProps {
@@ -27,10 +28,13 @@ interface DocumentSidebarProps {
   imageVersion?: string;
   selectedDocumentId?: string;
   activeDocumentId?: string | null;
-  focusDocumentId?: string | null;
-  focusToken?: number;
-  showHeader?: boolean;
+  expandedDocumentId?: string | null;
+  hoverDocumentId?: string | null;
+  hoverToken?: number;
   onSelectDocument: (documentId: string) => void;
+  onCardActivate?: (documentId: string) => void;
+  onHoverDocument?: (documentId: string) => void;
+  onLeaveDocument?: () => void;
   onAdd: () => void;
   onRename: (documentId: string, title: string) => void;
   onMerge: (documentId: string) => void;
@@ -49,10 +53,13 @@ export function DocumentSidebar({
   imageVersion,
   selectedDocumentId,
   activeDocumentId,
-  focusDocumentId,
-  focusToken = 0,
-  showHeader = true,
+  expandedDocumentId = null,
+  hoverDocumentId,
+  hoverToken = 0,
   onSelectDocument,
+  onCardActivate,
+  onHoverDocument,
+  onLeaveDocument,
   onAdd,
   onRename,
   onMerge,
@@ -65,10 +72,8 @@ export function DocumentSidebar({
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(480);
   const [viewportWidth, setViewportWidth] = useState(288);
-  // Card expanded by clicking it (as opposed to by selection or by being the
-  // currently viewed document). Clicking a card toggles this.
-  const [expandedDocumentId, setExpandedDocumentId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const lastHoverPosRef = useRef<PointerPosition | null>(null);
 
   const visible = useMemo(
     () => filterAndSortDocuments(documents, query, sort),
@@ -149,43 +154,42 @@ export function DocumentSidebar({
   }, [selectedDocumentId]);
 
   useEffect(() => {
-    if (!focusToken) return;
-    scrollToDocument(focusDocumentId, true);
+    if (!hoverToken) return;
+    scrollToDocument(hoverDocumentId, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusToken]);
+  }, [hoverToken]);
 
   const resetScroll = () => {
     if (listRef.current) listRef.current.scrollTop = 0;
     setScrollTop(0);
   };
 
-  const handleToggleExpanded = (targetId: string) => {
-    // Cards expanded by selection or by being currently viewed stay expanded;
-    // a body click only expands/collapses cards in their manual state. The
-    // number chip remains the control that filters the grid.
-    if (selectedDocumentId === targetId || activeDocumentId === targetId) return;
-    setExpandedDocumentId((current) => (current === targetId ? null : targetId));
+  const handleRowHover = (event: MouseEvent<HTMLDivElement>, targetId: string) => {
+    const last = lastHoverPosRef.current;
+    lastHoverPosRef.current = { x: event.clientX, y: event.clientY };
+    if (
+      !hasRealPointerMovement(event.clientX, event.clientY, event.movementX, event.movementY, last)
+    ) {
+      return;
+    }
+    onHoverDocument?.(targetId);
   };
 
   return (
     <aside className="flex h-full min-h-0 flex-col">
-      {showHeader ? (
-        <div className="mb-2.5 flex items-end justify-between gap-2 px-0.5">
-          <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
-              Subdocuments
-            </p>
-            <p className="mt-0.5 text-[11px] text-ink-soft">
-              {documents.length
-                ? "Each color becomes one PDF."
-                : "Create the first output document."}
-            </p>
-          </div>
-          <span className="inline-flex size-6 items-center justify-center rounded-full border border-line bg-surface px-1 text-[10px] font-semibold tabular-nums text-ink-soft">
-            {documents.length}
-          </span>
+      <div className="mb-2.5 flex items-end justify-between gap-2 px-0.5">
+        <div>
+          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
+            Subdocuments
+          </p>
+          <p className="mt-0.5 text-[11px] text-ink-soft">
+            {documents.length ? "Each color becomes one PDF." : "Create the first output document."}
+          </p>
         </div>
-      ) : null}
+        <span className="inline-flex size-6 items-center justify-center rounded-full border border-line bg-surface px-1 text-[10px] font-semibold tabular-nums text-ink-soft">
+          {documents.length}
+        </span>
+      </div>
 
       <div className="mb-2 space-y-1.5 px-0.5">
         <div className="flex h-8 items-center gap-2 rounded-md border border-line bg-surface px-2 shadow-[0_1px_1px_rgb(60_50_30/0.03)]">
@@ -241,6 +245,10 @@ export function DocumentSidebar({
       <div
         ref={listRef}
         onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+        onMouseLeave={() => {
+          lastHoverPosRef.current = null;
+          onLeaveDocument?.();
+        }}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1"
         aria-label="Subdocuments"
       >
@@ -257,12 +265,15 @@ export function DocumentSidebar({
                 titleLines={metric.titleLines}
                 selected={selectedDocumentId === metric.document.id}
                 active={activeDocumentId === metric.document.id}
+                hovered={hoverDocumentId === metric.document.id}
                 imageVersion={imageVersion}
                 isFirst={metric.index === 0}
                 isLast={metric.index === documents.length - 1}
                 style={{ top: metric.offset, height: metric.height }}
                 onSelectDocument={onSelectDocument}
-                onToggleExpanded={handleToggleExpanded}
+                onCardActivate={onCardActivate}
+                onRowHover={handleRowHover}
+                onRowLeave={() => onLeaveDocument?.()}
                 onRename={onRename}
                 onMerge={onMerge}
                 onMove={onMove}
@@ -330,12 +341,15 @@ function SidebarRow({
   titleLines,
   selected,
   active,
+  hovered,
   imageVersion,
   isFirst,
   isLast,
   style,
   onSelectDocument,
-  onToggleExpanded,
+  onCardActivate,
+  onRowHover,
+  onRowLeave,
   onRename,
   onMerge,
   onMove,
@@ -350,12 +364,15 @@ function SidebarRow({
   titleLines: number;
   selected: boolean;
   active: boolean;
+  hovered: boolean;
   imageVersion?: string;
   isFirst: boolean;
   isLast: boolean;
   style: { top: number; height: number };
   onSelectDocument: (documentId: string) => void;
-  onToggleExpanded: (documentId: string) => void;
+  onCardActivate?: (documentId: string) => void;
+  onRowHover: (event: MouseEvent<HTMLDivElement>, documentId: string) => void;
+  onRowLeave: () => void;
   onRename: (documentId: string, title: string) => void;
   onMerge: (documentId: string) => void;
   onMove: (documentId: string, direction: -1 | 1) => void;
@@ -413,14 +430,17 @@ function SidebarRow({
     <div
       onClick={() => {
         if (showEditor) return;
-        onToggleExpanded(document.id);
+        onCardActivate?.(document.id);
       }}
+      onMouseEnter={(event) => onRowHover(event, document.id)}
+      onMouseLeave={onRowLeave}
       style={{ ...style, borderLeftColor: color.solid }}
       className={cn(
         "group absolute inset-x-0 cursor-pointer overflow-hidden rounded-lg border border-l-[3px] border-line bg-surface p-2.5 shadow-[0_1px_1px_rgb(60_50_30/0.03)] transition-[border-color,background-color]",
         selected || active
           ? "border-[#bfb6a4] bg-[#fcf9f1]"
           : "hover:border-[#d2c9b8] hover:bg-[#fdfbf5]",
+        hovered && "border-[#b45309] bg-[#fdf8ec] ring-1 ring-inset ring-[#b45309]/60",
       )}
     >
       <div className="flex items-start gap-2">
@@ -480,11 +500,6 @@ function SidebarRow({
           <Badge tone="warn" className="shrink-0 px-1.5 py-0 text-[9px]">
             Empty
           </Badge>
-        ) : null}
-        {active && !selected ? (
-          <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-wide text-accent-strong">
-            Viewing
-          </span>
         ) : null}
         <span className="shrink-0 rounded-full bg-paper-deep px-1.5 py-0.5 text-[9.5px] font-medium tabular-nums text-ink-soft">
           {pages.length}

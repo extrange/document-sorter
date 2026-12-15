@@ -29,6 +29,7 @@ from .pdf import (
     page_has_existing_text,
     replace_page_with_text_layer,
     replace_pages_with_text_layers,
+    thumbnail_bucket_directories,
     write_oriented_pdf,
     write_rotated_pdf,
 )
@@ -141,8 +142,7 @@ def _mark_cancelled(database: Database, document_id: str) -> None:
 
 def _clear_page_images(settings: Settings, document_id: str) -> None:
     root = document_dir(settings, document_id)
-    for name in ("thumbnails", "previews"):
-        directory = root / name
+    for directory in [root / "thumbnails", *thumbnail_bucket_directories(root), root / "previews"]:
         if directory.exists():
             for path in directory.glob("*"):
                 path.unlink(missing_ok=True)

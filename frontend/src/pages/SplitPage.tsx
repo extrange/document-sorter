@@ -12,7 +12,6 @@ import {
   useSetPageRotation,
 } from "@/api/hooks";
 import type { PageRotationMode, Segment } from "@/api/types";
-import { DocumentDrawer } from "@/components/split/DocumentDrawer";
 import { DocumentSidebar } from "@/components/split/DocumentSidebar";
 import { PageGrid } from "@/components/split/PageGrid";
 import { PagePreviewDialog } from "@/components/split/PagePreviewDialog";
@@ -20,7 +19,9 @@ import { SelectionBar } from "@/components/split/SelectionBar";
 import { SplitSubheader } from "@/components/split/SplitSubheader";
 import {
   LEGACY_PAGE_CARD_SIZE_STORAGE_KEY,
+  PAGE_CARD_WIDTH_STEP,
   PAGE_CARD_WIDTH_STORAGE_KEY,
+  clampPageCardWidth,
   parsePageCardWidth,
   type SplitFilter,
   type SplitView,
@@ -82,7 +83,6 @@ export function SplitPage() {
   const [validationOpen, setValidationOpen] = useState(false);
   const [yamlDialog, setYamlDialog] = useState<YamlDialogState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Segment | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
   const [cardWidth, setCardWidth] = useState<number>(() => {
     try {
@@ -94,12 +94,22 @@ export function SplitPage() {
       return parsePageCardWidth(null);
     }
   });
-  const [currentPage, setCurrentPage] = useState<number | null>(null);
   const [activeDocumentId, setActiveDocumentId] = useState<string | null>(null);
-  const [sidebarFocus, setSidebarFocus] = useState<{
+  // Pointer-hover sync between the subdocument panel and the page grid: the
+  // origin panel drives scrolling/highlighting in the other one.
+  const [hoverSync, setHoverSync] = useState<{
     documentId: string | null;
+    origin: "sidebar" | "grid" | null;
     token: number;
-  }>({ documentId: null, token: 0 });
+  }>({ documentId: null, origin: null, token: 0 });
+  const hoverTimerRef = useRef<number | null>(null);
+  const splitterRootRef = useRef<HTMLDivElement>(null);
+  const wheelZoomAccRef = useRef(0);
+  const [expandedDocumentId, setExpandedDocumentId] = useState<string | null>(null);
+  const [pageClickTarget, setPageClickTarget] = useState<{ page: number | null; token: number }>({
+    page: null,
+    token: 0,
+  });
   const seenSaveError = useRef<string | null>(null);
   const viewportContextRef = useRef<{ page: number | null; documentId: string | null }>({
     page: null,
@@ -108,7 +118,7 @@ export function SplitPage() {
 
   const doc = query.data;
   const pageCount = doc?.page_count ?? 0;
-  const documents = split?.documents ?? [];
+  const documents = useMemo(() => split?.documents ?? [], [split]);
   const pageRotations = doc?.page_rotations;
   const selectedRotationBlocked = Boolean(
     doc?.page_ocr.pending_pages.some((page) => selectedPages.has(page)),
@@ -136,14 +146,19 @@ export function SplitPage() {
       : filter;
   const selectedDocumentId =
     effectiveFilter.kind === "document" ? effectiveFilter.documentId : undefined;
-  const currentDocument = activeDocumentId
-    ? (documents.find((item) => item.id === activeDocumentId) ?? null)
-    : null;
-  const currentDocumentIndex = currentDocument
-    ? documents.findIndex((item) => item.id === currentDocument.id)
-    : selectedDocumentId
-      ? documents.findIndex((item) => item.id === selectedDocumentId)
-      : -1;
+  const handleCardActivate = (documentId: string) => {
+    const pages =
+      analysis?.pagesForDocument.get(documentId) ??
+      documents.find((item) => item.id === documentId)?.pages ??
+      [];
+    setExpandedDocumentId(documentId);
+    setSelectedPages(new Set(pages));
+    const firstPage = pages.length ? Math.min(...pages) : null;
+    setAnchorPage(firstPage);
+    if (firstPage != null) {
+      setPageClickTarget({ page: firstPage, token: Date.now() });
+    }
+  };
 
   useEffect(() => {
     try {
@@ -160,14 +175,12 @@ export function SplitPage() {
     return () => register(null);
   }, [workspace, flush]);
 
-  useEffect(() => {
-    if (!sidebarOpen) return;
-    const closeAtDesktop = () => {
-      if (window.innerWidth >= 1280) setSidebarOpen(false);
-    };
-    window.addEventListener("resize", closeAtDesktop);
-    return () => window.removeEventListener("resize", closeAtDesktop);
-  }, [sidebarOpen]);
+  useEffect(
+    () => () => {
+      if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!jumpTarget) return;
@@ -191,10 +204,37 @@ export function SplitPage() {
     if (saveStatus !== "error") seenSaveError.current = null;
   }, [saveStatus, saveError]);
 
+  const workspaceReady = split != null;
+  useEffect(() => {
+    if (!workspaceReady) return;
+    const element = splitterRootRef.current;
+    if (!element) return;
+    // Ctrl+wheel (including trackpad pinch, which browsers report the same
+    // way) resizes the page cards instead of zooming the browser UI. The
+    // listener must be native and non-passive to be able to preventDefault.
+    // Deltas accumulate so small pinch ticks move smoothly in slider steps.
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      const delta =
+        event.deltaMode === 1
+          ? event.deltaY * 16
+          : event.deltaMode === 2
+            ? event.deltaY * window.innerHeight
+            : event.deltaY;
+      wheelZoomAccRef.current += -delta;
+      const steps = Math.trunc(wheelZoomAccRef.current / 6);
+      if (!steps) return;
+      wheelZoomAccRef.current -= steps * 6;
+      setCardWidth((current) => clampPageCardWidth(current + steps * PAGE_CARD_WIDTH_STEP));
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, [workspaceReady]);
+
   const jumpToPage = useCallback((page: number) => {
     setView("source");
     setFilter({ kind: "all" });
-    setCurrentPage(page);
     viewportContextRef.current = { page, documentId: viewportContextRef.current.documentId };
     setJumpTarget({ page, token: Date.now() });
   }, []);
@@ -204,38 +244,29 @@ export function SplitPage() {
       const previous = viewportContextRef.current;
       if (previous.page === page && previous.documentId === documentId) return;
       viewportContextRef.current = { page, documentId };
-      setCurrentPage(page);
       setActiveDocumentId(documentId);
     },
     [],
   );
 
-  const jumpToDocument = (documentId: string) => {
-    const target = documents.find((item) => item.id === documentId);
-    if (!target) return;
-    const pages = analysis?.pagesForDocument.get(documentId) ?? target.pages;
-    const firstPage = pages.length ? Math.min(...pages) : null;
-    setActiveDocumentId(documentId);
-    setSidebarFocus((current) => ({ documentId, token: current.token + 1 }));
-    setCurrentPage(firstPage);
-    viewportContextRef.current = { page: firstPage, documentId };
-    if (firstPage != null) {
-      setView("source");
-      setFilter({ kind: "all" });
-      setJumpTarget({ page: firstPage, token: Date.now() });
-    } else {
-      setView("source");
-      setFilter({ kind: "document", documentId });
+  const scheduleHoverSync = useCallback((documentId: string | null, origin: "sidebar" | "grid") => {
+    if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    if (documentId == null) {
+      // Brief grace period so moving between cards in the same panel does
+      // not flicker the highlight off and back on.
+      hoverTimerRef.current = window.setTimeout(() => {
+        setHoverSync((current) =>
+          current.origin === origin
+            ? { documentId: null, origin: null, token: current.token }
+            : current,
+        );
+      }, 200);
+      return;
     }
-  };
-
-  const jumpToAdjacentDocument = (direction: -1 | 1) => {
-    if (!documents.length) return;
-    const baseIndex = currentDocumentIndex >= 0 ? currentDocumentIndex : direction > 0 ? -1 : 0;
-    const nextIndex = Math.min(documents.length - 1, Math.max(0, baseIndex + direction));
-    const target = documents[nextIndex];
-    if (target) jumpToDocument(target.id);
-  };
+    hoverTimerRef.current = window.setTimeout(() => {
+      setHoverSync({ documentId, origin, token: Date.now() });
+    }, 150);
+  }, []);
 
   const selectPage = (page: number) => {
     setSelectedPages(new Set([page]));
@@ -375,6 +406,17 @@ export function SplitPage() {
       setFilter({ kind: "all" });
     }
     setDeleteTarget(null);
+  };
+
+  const goToLibrary = async () => {
+    const ok = workspace ? await workspace.flush() : true;
+    if (!ok) {
+      toast.error("Could not save split changes", {
+        description: "Fix the save error in the workspace before leaving.",
+      });
+      return;
+    }
+    navigate("/");
   };
 
   const goReview = async () => {
@@ -525,7 +567,7 @@ export function SplitPage() {
             : (documents.find((item) => item.id === effectiveFilter.documentId)?.pages.length ?? 0);
 
   return (
-    <div className="min-h-[calc(100vh-14rem)]">
+    <div ref={splitterRootRef} className="min-h-[calc(100vh-14rem)]">
       <SplitSubheader
         documents={documents}
         analysis={analysis}
@@ -537,12 +579,6 @@ export function SplitPage() {
         onViewChange={setView}
         cardWidth={cardWidth}
         onCardWidthChange={setCardWidth}
-        currentPage={currentPage}
-        currentDocument={currentDocument}
-        currentDocumentIndex={currentDocumentIndex}
-        onJumpDocument={jumpToDocument}
-        onPreviousDocument={() => jumpToAdjacentDocument(-1)}
-        onNextDocument={() => jumpToAdjacentDocument(1)}
         filter={effectiveFilter}
         onFilterChange={setFilter}
         onJump={jumpToPage}
@@ -550,8 +586,7 @@ export function SplitPage() {
         onOpenImport={() => setYamlDialog({ mode: "import", nonce: Date.now() })}
         onOpenExport={() => void openExport()}
         onReview={() => void goReview()}
-        onToggleSidebar={() => setSidebarOpen((open) => !open)}
-        sidebarOpen={sidebarOpen}
+        onBackToLibrary={() => void goToLibrary()}
       />
 
       <div
@@ -561,7 +596,7 @@ export function SplitPage() {
         )}
       >
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-[288px_minmax(0,1fr)]">
-          <div className="hidden xl:block xl:self-start xl:sticky xl:top-[238px] xl:h-[calc(100vh-254px)]">
+          <div className="hidden xl:block xl:self-start xl:sticky xl:top-[146px] xl:h-[calc(100vh-162px)]">
             <DocumentSidebar
               documentId={doc.id}
               documents={documents}
@@ -569,9 +604,13 @@ export function SplitPage() {
               imageVersion={imageVersion}
               selectedDocumentId={selectedDocumentId}
               activeDocumentId={activeDocumentId}
-              focusDocumentId={sidebarFocus.documentId}
-              focusToken={sidebarFocus.token}
+              expandedDocumentId={expandedDocumentId}
+              hoverDocumentId={hoverSync.documentId}
+              hoverToken={hoverSync.origin === "grid" ? hoverSync.token : 0}
               onSelectDocument={selectDocument}
+              onCardActivate={handleCardActivate}
+              onHoverDocument={(documentId) => scheduleHoverSync(documentId, "sidebar")}
+              onLeaveDocument={() => scheduleHoverSync(null, "sidebar")}
               onAdd={addDocument}
               onRename={renameDocument}
               onMerge={mergeDocument}
@@ -596,7 +635,7 @@ export function SplitPage() {
               </div>
               <p className="hidden text-[10px] text-ink-faint md:block">
                 Click to select · Shift for a range · ⌘/Ctrl to add · right-click for actions ·
-                double-click to preview
+                double-click to preview · hover to locate · Ctrl+scroll to resize cards
               </p>
             </div>
 
@@ -633,8 +672,12 @@ export function SplitPage() {
               filter={effectiveFilter}
               selectedPages={selectedPages}
               activePage={jumpTarget?.page ?? null}
+              highlightedDocumentId={hoverSync.documentId}
+              scrollTargetPage={pageClickTarget.page}
+              scrollTargetToken={pageClickTarget.token}
               cardWidth={cardWidth}
               anchorPage={anchorPage}
+              onHoverDocument={(documentId) => scheduleHoverSync(documentId, "grid")}
               onViewportChange={handleViewportChange}
               onSelectPage={selectPage}
               onSelectRangeToPage={selectRangeToPage}
@@ -671,29 +714,6 @@ export function SplitPage() {
           </div>
         </div>
       </div>
-
-      <DocumentDrawer
-        open={sidebarOpen}
-        onOpenChange={setSidebarOpen}
-        documentId={doc.id}
-        documents={documents}
-        analysis={analysis}
-        imageVersion={imageVersion}
-        selectedDocumentId={selectedDocumentId}
-        activeDocumentId={activeDocumentId}
-        focusDocumentId={sidebarFocus.documentId}
-        focusToken={sidebarFocus.token}
-        onSelectDocument={selectDocument}
-        onAdd={addDocument}
-        onRename={renameDocument}
-        onMerge={mergeDocument}
-        onMove={moveDocumentBy}
-        onSplitFirst={splitFirst}
-        onDelete={(document) => {
-          setSidebarOpen(false);
-          setDeleteTarget(document);
-        }}
-      />
 
       <SelectionBar
         documents={documents}

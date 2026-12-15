@@ -1,12 +1,10 @@
 import { useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
   Ban,
   Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   CircleDashed,
   Copy,
   FileDown,
@@ -15,7 +13,6 @@ import {
   Grid3X3,
   LayoutGrid,
   LoaderCircle,
-  PanelLeft,
   Rows3,
   ShieldCheck,
   SlidersHorizontal,
@@ -23,8 +20,6 @@ import {
 } from "lucide-react";
 import type { Segment } from "@/api/types";
 import type { SplitSaveStatus } from "@/hooks/useSplitDraft";
-import { CoverageRibbon } from "@/components/split/CoverageRibbon";
-import { DocumentPicker } from "@/components/split/DocumentPicker";
 import {
   PAGE_CARD_DEFAULT_WIDTH,
   PAGE_CARD_MAX_WIDTH,
@@ -50,12 +45,6 @@ interface SplitSubheaderProps {
   onViewChange: (view: SplitView) => void;
   cardWidth: number;
   onCardWidthChange: (width: number) => void;
-  currentPage: number | null;
-  currentDocument: Segment | null;
-  currentDocumentIndex: number;
-  onJumpDocument: (documentId: string) => void;
-  onPreviousDocument: () => void;
-  onNextDocument: () => void;
   filter: SplitFilter;
   onFilterChange: (filter: SplitFilter) => void;
   onJump: (page: number) => void;
@@ -63,8 +52,7 @@ interface SplitSubheaderProps {
   onOpenImport: () => void;
   onOpenExport: () => void;
   onReview: () => void;
-  onToggleSidebar: () => void;
-  sidebarOpen: boolean;
+  onBackToLibrary: () => void;
 }
 
 function Count({
@@ -98,12 +86,6 @@ export function SplitSubheader({
   onViewChange,
   cardWidth,
   onCardWidthChange,
-  currentPage,
-  currentDocument,
-  currentDocumentIndex,
-  onJumpDocument,
-  onPreviousDocument,
-  onNextDocument,
   filter,
   onFilterChange,
   onJump,
@@ -111,8 +93,7 @@ export function SplitSubheader({
   onOpenImport,
   onOpenExport,
   onReview,
-  onToggleSidebar,
-  sidebarOpen,
+  onBackToLibrary,
 }: SplitSubheaderProps) {
   const [jumpValue, setJumpValue] = useState("");
   const selectedDocument =
@@ -135,6 +116,16 @@ export function SplitSubheader({
     <div className="sticky top-14 z-30 border-b border-line bg-paper/95 shadow-[0_8px_18px_-18px_rgb(60_50_30/0.5)] backdrop-blur-md">
       <div className="mx-auto w-full max-w-[1560px] px-4 py-2.5 sm:px-6">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <button
+            type="button"
+            onClick={onBackToLibrary}
+            aria-label="Back to library"
+            title="Back to library"
+            className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1 text-[11px] font-medium text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            <ArrowLeft className="size-3.5" />
+            Library
+          </button>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-ink-soft">
             <Count value={analysis.assignedCount} label="assigned" marker="bg-accent" />
             <span className="text-line" aria-hidden="true">
@@ -183,16 +174,6 @@ export function SplitSubheader({
           </div>
 
           <div className="ml-auto flex flex-wrap items-center gap-1.5">
-            <Button
-              variant="ghost"
-              size="sm"
-              className={cn("xl:hidden", sidebarOpen && "bg-paper-deep text-ink")}
-              onClick={onToggleSidebar}
-              aria-expanded={sidebarOpen}
-            >
-              <PanelLeft className="size-3.5" />
-              Documents
-            </Button>
             <Button variant="ghost" size="sm" onClick={onOpenImport}>
               <FileUp className="size-3.5" />
               <span className="hidden sm:inline">Import YAML</span>
@@ -208,106 +189,6 @@ export function SplitSubheader({
               Review & export
               <ArrowRight className="size-3.5" />
             </Button>
-          </div>
-        </div>
-
-        <CoverageRibbon
-          documents={documents}
-          analysis={analysis}
-          pageCount={pageCount}
-          onJump={onJump}
-          className="mt-2"
-        />
-
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-          <div className="flex min-w-0 items-center gap-1.5" aria-live="polite">
-            <span
-              className="size-2 shrink-0 rounded-full"
-              style={{
-                backgroundColor: currentDocument
-                  ? segmentColor(currentDocumentIndex).solid
-                  : currentPage && analysis.excludedSet.has(currentPage)
-                    ? "#b3aa98"
-                    : "#cfc7b7",
-              }}
-              aria-hidden="true"
-            />
-            <span className="truncate text-[10.5px] text-ink-soft">
-              {currentPage ? (
-                <>
-                  <span className="font-semibold tabular-nums text-ink">
-                    Page {currentPage.toLocaleString()}
-                  </span>
-                  {currentDocument ? (
-                    <>
-                      {" · #"}
-                      {(currentDocumentIndex + 1).toLocaleString()}{" "}
-                      {currentDocument.title || "Untitled"}
-                    </>
-                  ) : analysis.excludedSet.has(currentPage) ? (
-                    " · Excluded"
-                  ) : (
-                    " · Unassigned"
-                  )}
-                </>
-              ) : (
-                "Scroll to see the current page"
-              )}
-            </span>
-            <button
-              type="button"
-              onClick={onPreviousDocument}
-              disabled={!documents.length || currentDocumentIndex <= 0}
-              aria-label="Previous subdocument"
-              title="Previous subdocument"
-              className="grid size-6 shrink-0 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:pointer-events-none disabled:opacity-35"
-            >
-              <ChevronLeft className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={onNextDocument}
-              disabled={
-                !documents.length ||
-                currentDocumentIndex < 0 ||
-                currentDocumentIndex >= documents.length - 1
-              }
-              aria-label="Next subdocument"
-              title="Next subdocument"
-              className="grid size-6 shrink-0 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:pointer-events-none disabled:opacity-35"
-            >
-              <ChevronRight className="size-3.5" />
-            </button>
-          </div>
-
-          <div className="ml-auto flex items-center gap-2">
-            <span className="hidden text-[10px] font-medium text-ink-faint sm:inline">
-              Page cards
-            </span>
-            <Grid3X3 className="size-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
-            <input
-              type="range"
-              min={PAGE_CARD_MIN_WIDTH}
-              max={PAGE_CARD_MAX_WIDTH}
-              step={PAGE_CARD_WIDTH_STEP}
-              value={cardWidth}
-              onChange={(event) => onCardWidthChange(Number(event.target.value))}
-              onDoubleClick={() => onCardWidthChange(PAGE_CARD_DEFAULT_WIDTH)}
-              aria-label="Page card width"
-              aria-valuetext={`${cardWidth} pixels`}
-              title={`Page card width: ${cardWidth}px. Drag to resize; double-click to reset.`}
-              className="page-card-width-slider w-32 cursor-pointer sm:w-44"
-              style={
-                {
-                  "--page-card-fill": `${((cardWidth - PAGE_CARD_MIN_WIDTH) / (PAGE_CARD_MAX_WIDTH - PAGE_CARD_MIN_WIDTH)) * 100}%`,
-                } as CSSProperties
-              }
-            />
-            <Grid2X2 className="size-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
-            <span className="w-9 shrink-0 text-right text-[10px] tabular-nums text-ink-faint">
-              {cardWidth}
-              <span className="hidden lg:inline">px</span>
-            </span>
           </div>
         </div>
 
@@ -385,19 +266,35 @@ export function SplitSubheader({
               </button>
             </div>
 
-            <DocumentPicker
-              documents={documents}
-              onSelect={onJumpDocument}
-              heading="Jump to subdocument"
-              triggerTitle="Jump to a subdocument"
-              triggerClassName="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 text-[10.5px] font-medium text-ink-soft shadow-[0_1px_1px_rgb(60_50_30/0.03)] transition-colors hover:border-[#c7bead] hover:text-ink disabled:pointer-events-none disabled:opacity-40"
-              triggerLabel={
-                <>
-                  Document
-                  <ChevronDown className="size-3.5" />
-                </>
-              }
-            />
+            <div className="flex items-center gap-2">
+              <span className="hidden text-[10px] font-medium text-ink-faint sm:inline">
+                Page cards
+              </span>
+              <Grid3X3 className="size-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
+              <input
+                type="range"
+                min={PAGE_CARD_MIN_WIDTH}
+                max={PAGE_CARD_MAX_WIDTH}
+                step={PAGE_CARD_WIDTH_STEP}
+                value={cardWidth}
+                onChange={(event) => onCardWidthChange(Number(event.target.value))}
+                onDoubleClick={() => onCardWidthChange(PAGE_CARD_DEFAULT_WIDTH)}
+                aria-label="Page card width"
+                aria-valuetext={`${cardWidth} pixels`}
+                title={`Page card width: ${cardWidth}px. Drag to resize; double-click to reset.`}
+                className="page-card-width-slider w-32 cursor-pointer sm:w-44"
+                style={
+                  {
+                    "--page-card-fill": `${((cardWidth - PAGE_CARD_MIN_WIDTH) / (PAGE_CARD_MAX_WIDTH - PAGE_CARD_MIN_WIDTH)) * 100}%`,
+                  } as CSSProperties
+                }
+              />
+              <Grid2X2 className="size-3.5 shrink-0 text-ink-faint" aria-hidden="true" />
+              <span className="w-9 shrink-0 text-right text-[10px] tabular-nums text-ink-faint">
+                {cardWidth}
+                <span className="hidden lg:inline">px</span>
+              </span>
+            </div>
 
             <form onSubmit={submitJump} className="flex items-center gap-1">
               <label htmlFor="jump-page" className="sr-only">

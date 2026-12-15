@@ -20,7 +20,9 @@ It has a React frontend, a FastAPI backend, and a reproducible
 4. **Split** the PDF into subdocuments with a visual page workspace. Pages can be
    assigned, moved, excluded, or split at page boundaries. Right-clicking a page
    opens actions for that page or the current selection. Coverage gaps,
-   duplicates, and conflicts are highlighted. Rotate one page from the preview
+   duplicates, and conflicts are highlighted. Hovering a subdocument or a page
+   card scrolls the other panel to it (first page for scattered subdocuments)
+   and highlights its pages. Rotate one page from the preview
    or rotate every selected page from the floating selection bar in 90° steps.
    The preview also shows the recognized OCR text beside the scan, with an
    optional overlay of the detected line boxes. Hovering either the scan or a

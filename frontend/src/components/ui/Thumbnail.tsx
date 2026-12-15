@@ -11,6 +11,8 @@ interface ThumbnailProps {
   alt?: string;
   eager?: boolean;
   version?: string;
+  /** Requested image width bucket (server-side cache); omit for the default small thumb. */
+  width?: number;
 }
 
 export function Thumbnail({
@@ -21,6 +23,7 @@ export function Thumbnail({
   alt,
   eager = false,
   version,
+  width,
 }: ThumbnailProps) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -39,7 +42,7 @@ export function Thumbnail({
         </div>
       ) : (
         <img
-          src={thumbnailUrl(documentId, page, version)}
+          src={thumbnailUrl(documentId, page, version, width)}
           alt={alt ?? `Page ${page}`}
           loading={eager ? "eager" : "lazy"}
           decoding="async"

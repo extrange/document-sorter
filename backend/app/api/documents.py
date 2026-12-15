@@ -34,10 +34,12 @@ from ..services.exporting import (
 )
 from ..services.ocr_pipeline import page_cache_path, read_page_cache, split_from_row
 from ..services.pdf import (
+    THUMBNAIL_WIDTH_BUCKETS,
     PdfError,
     apply_page_rotations,
     create_thumbnail,
     inspect_pdf,
+    thumbnail_bucket_directories,
 )
 from ..services.serializers import document_detail, document_paths, document_summary
 from ..splitting import SplitValidationError, normalize_split, validate_split
@@ -243,7 +245,18 @@ def _page_image(request: Request, document_id: str, page_number: int, *, kind: s
     if kind == "preview":
         directory, width = paths["previews"], settings.preview_width
     else:
-        directory, width = paths["thumbnails"], settings.thumb_width
+        # Optional ?w= bucket keeps large page cards crisp without forcing
+        # every thumbnail to a high resolution; unknown widths use the default.
+        bucket = request.query_params.get("w")
+        try:
+            bucket_width = int(bucket) if bucket is not None else None
+        except ValueError:
+            bucket_width = None
+        if bucket_width in THUMBNAIL_WIDTH_BUCKETS:
+            directory = paths["thumbnails"].with_name(f"thumbnails-{bucket_width}")
+            width = bucket_width
+        else:
+            directory, width = paths["thumbnails"], settings.thumb_width
     output = directory / f"{page_number:05d}.jpg"
     if not output.exists():
         try:
@@ -388,8 +401,12 @@ def rotate_pages(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     for page in changed:
-        for name in ("thumbnails", "previews"):
-            (folder / name / f"{page:05d}.jpg").unlink(missing_ok=True)
+        for directory in [
+            folder / "thumbnails",
+            *thumbnail_bucket_directories(folder),
+            folder / "previews",
+        ]:
+            (directory / f"{page:05d}.jpg").unlink(missing_ok=True)
         page_cache_path(settings, document_id, page).unlink(missing_ok=True)
         database.add_stale_page(document_id, page)
     request.app.state.ocr_worker.enqueue_pages(document_id, changed)
@@ -436,8 +453,12 @@ def set_page_rotation(
         page_rotations_json=json.dumps({str(page): value for page, value in rotations.items()}),
     )
 
-    for name in ("thumbnails", "previews"):
-        (folder / name / f"{page_number:05d}.jpg").unlink(missing_ok=True)
+    for directory in [
+        folder / "thumbnails",
+        *thumbnail_bucket_directories(folder),
+        folder / "previews",
+    ]:
+        (directory / f"{page_number:05d}.jpg").unlink(missing_ok=True)
 
     paths = document_paths(settings, document_id)
     if paths["oriented"].exists():

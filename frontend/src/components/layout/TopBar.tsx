@@ -1,9 +1,10 @@
 import type { MouseEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Cpu, FileStack, ShieldCheck, Zap } from "lucide-react";
+import { Cpu, FileStack, Zap } from "lucide-react";
 import { toast } from "sonner";
 import { useHealth } from "@/api/hooks";
 import { useDocumentWorkspace } from "@/components/layout/DocumentContext";
+import { Stepper } from "@/components/layout/Stepper";
 import { Badge } from "@/components/ui/Badge";
 import { deviceKind, deviceLabel } from "@/lib/device";
 
@@ -15,17 +16,23 @@ export function TopBar() {
   const label = health.data ? deviceLabel(health.data.device) : null;
   const DeviceIcon = kind === "gpu" ? Zap : Cpu;
 
+  const goLibrary = async () => {
+    if (workspace) {
+      const ok = await workspace.flush();
+      if (!ok) {
+        toast.error("Could not save split changes", {
+          description: "Fix the save error in the workspace before leaving.",
+        });
+        return;
+      }
+    }
+    navigate("/");
+  };
+
   const openLibrary = async (event: MouseEvent<HTMLAnchorElement>) => {
     if (!workspace || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    const ok = await workspace.flush();
-    if (!ok) {
-      toast.error("Could not save split changes", {
-        description: "Fix the save error in the workspace before leaving.",
-      });
-      return;
-    }
-    navigate("/");
+    await goLibrary();
   };
 
   return (
@@ -50,11 +57,21 @@ export function TopBar() {
           </span>
         </Link>
 
+        {workspace?.document ? (
+          <div className="flex min-w-0 flex-1 items-center gap-3 px-1 sm:px-2">
+            <span
+              className="hidden min-w-0 flex-1 truncate text-[13px] font-medium text-ink md:block"
+              title={workspace.document.filename}
+            >
+              {workspace.document.filename}
+            </span>
+            <span className="shrink-0">
+              <Stepper document={workspace.document} />
+            </span>
+          </div>
+        ) : null}
+
         <div className="flex items-center gap-3">
-          <span className="hidden items-center gap-1.5 text-[11px] text-ink-soft md:flex">
-            <ShieldCheck className="size-3.5 text-accent" />
-            Files stay on this machine
-          </span>
           {health.data ? (
             <Badge
               tone={kind === "gpu" ? "accent" : "outline"}
@@ -65,10 +82,6 @@ export function TopBar() {
               {label} OCR
             </Badge>
           ) : null}
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#c9ddd6] bg-[#eaf3ee] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#0b5c56]">
-            <span className="size-1.5 rounded-full bg-accent shadow-[0_0_0_2px_rgb(15_118_110/0.12)]" />
-            Private workspace
-          </span>
         </div>
       </div>
     </header>

@@ -406,10 +406,10 @@ class Database:
         if pages_dir.exists():
             for path in pages_dir.glob("*.json"):
                 path.unlink(missing_ok=True)
-        thumb_dir = root / "thumbnails"
-        if thumb_dir.exists():
-            for path in thumb_dir.glob("*"):
-                path.unlink(missing_ok=True)
+        for thumb_dir in sorted(root.glob("thumbnails*")):
+            if thumb_dir.is_dir():
+                for path in thumb_dir.glob("*"):
+                    path.unlink(missing_ok=True)
         preview_dir = root / "previews"
         if preview_dir.exists():
             for path in preview_dir.glob("*"):

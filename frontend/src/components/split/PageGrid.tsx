@@ -35,6 +35,7 @@ import {
 import { Thumbnail } from "@/components/ui/Thumbnail";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { DANGER_COLOR, EXCLUDED_COLOR, segmentColor } from "@/lib/colors";
+import { hasRealPointerMovement, type PointerPosition } from "@/lib/pointerHover";
 import type { SplitAnalysis } from "@/lib/split";
 import { cn, formatCompactRanges } from "@/lib/utils";
 
@@ -50,8 +51,12 @@ interface PageGridProps {
   filter: SplitFilter;
   selectedPages: Set<number>;
   activePage: number | null;
+  highlightedDocumentId?: string | null;
+  scrollTargetPage?: number | null;
+  scrollTargetToken?: number;
   cardWidth?: number;
   anchorPage?: number | null;
+  onHoverDocument?: (documentId: string | null) => void;
   onViewportChange?: (context: { page: number | null; documentId: string | null }) => void;
   onSelectPage?: (page: number) => void;
   onSelectRangeToPage?: (page: number) => void;
@@ -68,6 +73,7 @@ interface PageGridProps {
   onShowAll: () => void;
 }
 
+const EMPTY_HIGHLIGHT_SET: ReadonlySet<number> = new Set();
 const GRID_GAP = 10;
 const SECTION_GAP = 24;
 const SECTION_HEADER_HEIGHT = 36;
@@ -132,7 +138,7 @@ interface ViewportState {
 function viewportProbe(viewport: ViewportState): number {
   const viewportHeight = Math.max(0, viewport.bottom - viewport.top);
   const gridTopOnScreen = -viewport.top;
-  const visibleTop = Math.min(Math.max(gridTopOnScreen, 252), viewportHeight);
+  const visibleTop = Math.min(Math.max(gridTopOnScreen, 160), viewportHeight);
   const probeOnScreen = (visibleTop + viewportHeight) / 2;
   return viewport.top + probeOnScreen;
 }
@@ -195,8 +201,12 @@ export function PageGrid({
   filter,
   selectedPages,
   activePage,
+  highlightedDocumentId = null,
+  scrollTargetPage = null,
+  scrollTargetToken = 0,
   cardWidth = PAGE_CARD_DEFAULT_WIDTH,
   anchorPage = null,
+  onHoverDocument,
   onViewportChange,
   onSelectPage,
   onSelectRangeToPage,
@@ -215,6 +225,8 @@ export function PageGrid({
   const containerRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const handledJumpRef = useRef<number | null>(null);
+  const handledScrollTokenRef = useRef(0);
+  const lastHoverPosRef = useRef<PointerPosition | null>(null);
   const [contextMenu, setContextMenu] = useState<PageContextMenuState | null>(null);
   const [contextAssignOpen, setContextAssignOpen] = useState(false);
   const [contextAssignQuery, setContextAssignQuery] = useState("");
@@ -237,6 +249,30 @@ export function PageGrid({
     () => (view === "source" ? resolveSourcePages(filter, documents, analysis, pageCount) : []),
     [view, filter, documents, analysis, pageCount],
   );
+  const highlightedPages = useMemo<ReadonlySet<number>>(
+    () =>
+      highlightedDocumentId
+        ? new Set(analysis.pagesForDocument.get(highlightedDocumentId) ?? [])
+        : EMPTY_HIGHLIGHT_SET,
+    [highlightedDocumentId, analysis],
+  );
+  // Serve a thumbnail bucket matched to the rendered card size (and display
+  // density) so large cards stay crisp without paying for big images at
+  // small card sizes.
+  const thumbWidth = useMemo(() => {
+    const needed = metrics.cardWidth * (window.devicePixelRatio || 1);
+    return needed <= 256 ? 256 : needed <= 512 ? 512 : 1024;
+  }, [metrics.cardWidth]);
+  const handleCardHover = (event: MouseEvent<HTMLDivElement>, ownerId: string | null) => {
+    const last = lastHoverPosRef.current;
+    lastHoverPosRef.current = { x: event.clientX, y: event.clientY };
+    if (
+      !hasRealPointerMovement(event.clientX, event.clientY, event.movementX, event.movementY, last)
+    ) {
+      return;
+    }
+    onHoverDocument?.(ownerId);
+  };
   const sections = useMemo<GridSection[]>(() => {
     const next: GridSection[] = [];
     if (filter.kind === "missing" || filter.kind === "duplicates" || filter.kind === "excluded") {
@@ -365,6 +401,46 @@ export function PageGrid({
       contentTop + row * metrics.rowPitch + metrics.cardHeight / 2 - window.innerHeight / 2;
     window.scrollTo({ top: Math.max(0, targetY), behavior: "smooth" });
   }, [activePage, view, viewport.width, sourcePages, metrics]);
+
+  useEffect(() => {
+    if (!scrollTargetToken || handledScrollTokenRef.current === scrollTargetToken) return;
+    if (scrollTargetPage == null || viewport.width <= 0) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const contentTop = container.getBoundingClientRect().top + window.scrollY;
+    const centerOffset = window.innerHeight / 2;
+    let pageTop: number | null = null;
+    if (view === "source") {
+      const pageIndex = sourcePages.indexOf(scrollTargetPage);
+      if (pageIndex >= 0) {
+        const row = Math.floor(pageIndex / metrics.columns);
+        pageTop = row * metrics.rowPitch;
+      }
+    } else {
+      const metric = sectionMetrics.find((item) => item.section.pages.includes(scrollTargetPage));
+      if (metric) {
+        const pageIndex = metric.section.pages.indexOf(scrollTargetPage);
+        const row = Math.floor(pageIndex / metrics.columns);
+        pageTop = metric.offset + SECTION_HEADER_HEIGHT + row * metrics.rowPitch;
+      }
+    }
+    if (pageTop == null) return;
+    handledScrollTokenRef.current = scrollTargetToken;
+    // Already fully in view: selecting/scrolling to it should not move the page.
+    if (pageTop >= viewport.top && pageTop + metrics.cardHeight <= viewport.bottom) return;
+    const targetY = contentTop + pageTop + metrics.cardHeight / 2 - centerOffset;
+    window.scrollTo({ top: Math.max(0, targetY), behavior: "smooth" });
+  }, [
+    scrollTargetToken,
+    scrollTargetPage,
+    view,
+    viewport.width,
+    viewport.top,
+    viewport.bottom,
+    sourcePages,
+    sectionMetrics,
+    metrics,
+  ]);
 
   useEffect(() => {
     if (!onViewportChange || viewport.width <= 0) return;
@@ -700,6 +776,10 @@ export function PageGrid({
     const conflict = analysis.conflictSet.has(page);
     const selected = selectedPages.has(page);
     const isActive = activePage === page;
+    const highlighted =
+      highlightedPages.has(page) &&
+      (!explicitOwner || !highlightedDocumentId || explicitOwner.id === highlightedDocumentId);
+    const hoverOwnerId = explicitOwner?.id ?? owners[0]?.id ?? null;
     const pageOcrPending = pageOcr.pending_pages.includes(page);
     const pageOcrError = pageOcr.errors[String(page)];
 
@@ -726,11 +806,13 @@ export function PageGrid({
       ? "#0f766e"
       : conflict || duplicate
         ? DANGER_COLOR
-        : missing
-          ? "#ded8ca"
-          : excluded
-            ? EXCLUDED_COLOR
-            : color?.border || "#ded8ca";
+        : highlighted
+          ? "#d97706"
+          : missing
+            ? "#ded8ca"
+            : excluded
+              ? EXCLUDED_COLOR
+              : color?.border || "#ded8ca";
 
     const id = view === "source" ? `page-${page}` : `page-${explicitOwner?.id ?? "all"}-${page}`;
 
@@ -744,9 +826,12 @@ export function PageGrid({
           positionStyle && "absolute",
           selected && "ring-2 ring-accent ring-offset-2 ring-offset-paper",
           isActive && !selected && "ring-2 ring-[#b45309] ring-offset-2 ring-offset-paper",
+          highlighted && !selected && "bg-[#fdf6e3] ring-1 ring-inset ring-[#d97706]/70",
           duplicate && !selected && "bg-[#fffaf8]",
         )}
         style={{ borderColor, ...positionStyle }}
+        onMouseEnter={(event) => handleCardHover(event, hoverOwnerId)}
+        onMouseLeave={() => onHoverDocument?.(null)}
         onContextMenu={(event) => openContextMenu(event, page, explicitOwner)}
       >
         <button
@@ -762,6 +847,7 @@ export function PageGrid({
               documentId={documentId}
               page={page}
               version={imageVersion}
+              width={thumbWidth}
               alt={`Page ${page} preview`}
               className="absolute inset-0 h-full w-full"
               imageClassName="object-cover object-top"
@@ -955,7 +1041,15 @@ export function PageGrid({
     const endIndex = Math.min(pages.length - 1, (lastRow + 1) * metrics.columns - 1);
 
     return (
-      <div ref={containerRef} className="relative w-full" style={{ height: totalHeight }}>
+      <div
+        ref={containerRef}
+        className="relative w-full"
+        style={{ height: totalHeight }}
+        onMouseLeave={() => {
+          lastHoverPosRef.current = null;
+          onHoverDocument?.(null);
+        }}
+      >
         {pages.slice(startIndex, endIndex + 1).map((page, sliceIndex) => {
           const pageIndex = startIndex + sliceIndex;
           const row = Math.floor(pageIndex / metrics.columns);
@@ -975,9 +1069,16 @@ export function PageGrid({
   const renderSection = (section: GridSection, style: CSSProperties) => {
     const { title, pages } = section;
     const color = section.index != null ? segmentColor(section.index) : null;
+    const sectionHighlighted =
+      highlightedDocumentId != null && section.owner?.id === highlightedDocumentId;
     return (
       <section key={section.key} className="absolute inset-x-0 min-w-0" style={style}>
-        <div className="mb-2 flex h-7 flex-nowrap items-center gap-x-2.5 border-b border-line-soft pb-1.5">
+        <div
+          className={cn(
+            "mb-2 flex h-7 flex-nowrap items-center gap-x-2.5 border-b border-line-soft pb-1.5",
+            sectionHighlighted && "rounded-t-md bg-[#fdf6e3]",
+          )}
+        >
           {color ? (
             <span
               className="grid size-5 shrink-0 place-items-center rounded text-[9px] font-bold text-white"
@@ -1051,7 +1152,15 @@ export function PageGrid({
   );
 
   return (
-    <div ref={containerRef} className="relative w-full" style={{ height: totalSectionHeight }}>
+    <div
+      ref={containerRef}
+      className="relative w-full"
+      style={{ height: totalSectionHeight }}
+      onMouseLeave={() => {
+        lastHoverPosRef.current = null;
+        onHoverDocument?.(null);
+      }}
+    >
       {visibleSections.map((metric) =>
         renderSection(metric.section, { top: metric.offset, height: metric.height }),
       )}
