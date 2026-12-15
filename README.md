@@ -22,9 +22,11 @@ It has a React frontend, a FastAPI backend, and a reproducible
    duplicates, and conflicts are highlighted. Rotate one page from the preview
    or rotate every selected page from the floating selection bar in 90° steps.
    The preview also shows the recognized OCR text beside the scan, with an
-   optional overlay of the detected line boxes. Rotating pages re-runs OCR for
-   only those pages and updates their searchable layer, the OCR PDF, and every
-   export.
+   optional overlay of the detected line boxes. Hovering either the scan or a
+   text line cross-highlights and scrolls the matching line into view, and the
+   scan can be zoomed from the toolbar or with Ctrl/⌘ + scroll. Rotating pages
+   re-runs OCR for only those pages and updates their searchable layer, the OCR
+   PDF, and every export.
 5. **Import or export YAML** describing the split. Imported splits remain fully
    editable.
 6. **Review** coverage and download a ZIP containing the subdocument PDFs plus a

@@ -1,5 +1,8 @@
 import {
+  useCallback,
   useEffect,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -15,6 +18,8 @@ import {
   RotateCw,
   ScanText,
   Undo2,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { getErrorMessage, previewUrl } from "@/api/client";
 import { usePageText } from "@/api/hooks";
@@ -22,6 +27,9 @@ import type { PageText } from "@/api/types";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { clamp, cn } from "@/lib/utils";
+
+const ZOOM_LEVELS = [1, 1.25, 1.5, 2, 2.5, 3, 4];
+const PREVIEW_PADDING = 12;
 
 interface PagePreviewDialogProps {
   documentId: string;
@@ -226,7 +234,104 @@ function PreviewImage({
 }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [layout, setLayout] = useState({ width: 0, maxHeight: 0 });
+  const [zoom, setZoom] = useState(1);
   const imageRef = useRef<HTMLImageElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const pendingAnchorRef = useRef<{
+    relX: number;
+    relY: number;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (failed) return;
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const update = () => {
+      const width = viewport.getBoundingClientRect().width;
+      const parsedMaxHeight = Number.parseFloat(getComputedStyle(viewport).maxHeight);
+      const maxHeight = Number.isFinite(parsedMaxHeight) ? parsedMaxHeight : 0;
+      if (width <= 0 || maxHeight <= 0) return;
+      setLayout((current) =>
+        Math.abs(current.width - width) < 0.5 && Math.abs(current.maxHeight - maxHeight) < 0.5
+          ? current
+          : { width, maxHeight },
+      );
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(viewport);
+    window.addEventListener("resize", update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [failed]);
+
+  const fitSize = useMemo(() => {
+    if (!naturalSize || layout.width <= 0 || layout.maxHeight <= 0) return null;
+    return fitPreviewSize(
+      naturalSize,
+      layout.width - PREVIEW_PADDING * 2,
+      layout.maxHeight - PREVIEW_PADDING * 2,
+    );
+  }, [naturalSize, layout]);
+  const fitWidth = fitSize?.width ?? 0;
+  const fitHeight = fitSize?.height ?? 0;
+  const displayWidth = fitWidth * zoom;
+  const displayHeight = fitHeight * zoom;
+
+  const applyZoom = useCallback((nextZoom: number, anchor?: { x: number; y: number }) => {
+    const viewport = viewportRef.current;
+    const image = imageRef.current;
+    if (viewport && image) {
+      const imageRect = image.getBoundingClientRect();
+      const viewportRect = viewport.getBoundingClientRect();
+      const x = anchor?.x ?? viewportRect.left + viewportRect.width / 2;
+      const y = anchor?.y ?? viewportRect.top + viewportRect.height / 2;
+      if (imageRect.width > 0 && imageRect.height > 0) {
+        pendingAnchorRef.current = {
+          relX: (x - imageRect.left) / imageRect.width,
+          relY: (y - imageRect.top) / imageRect.height,
+          x,
+          y,
+        };
+      }
+    }
+    setZoom(nextZoom);
+  }, []);
+
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    if (!anchor || displayWidth <= 0 || displayHeight <= 0) return;
+    pendingAnchorRef.current = null;
+    const viewport = viewportRef.current;
+    const image = imageRef.current;
+    if (!viewport || !image) return;
+    const imageRect = image.getBoundingClientRect();
+    const targetX = imageRect.left + anchor.relX * imageRect.width;
+    const targetY = imageRect.top + anchor.relY * imageRect.height;
+    viewport.scrollLeft += targetX - anchor.x;
+    viewport.scrollTop += targetY - anchor.y;
+  }, [displayWidth, displayHeight]);
+
+  useEffect(() => {
+    if (failed) return;
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.deltaY === 0) return;
+      event.preventDefault();
+      const next = stepZoom(zoom, event.deltaY < 0 ? 1 : -1);
+      if (next === zoom) return;
+      applyZoom(next, { x: event.clientX, y: event.clientY });
+    };
+    viewport.addEventListener("wheel", onWheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", onWheel);
+  }, [zoom, applyZoom, failed]);
 
   const handleMouseMove = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!loaded || !pageText || !imageRef.current) return;
@@ -237,6 +342,18 @@ function PreviewImage({
       event.clientY,
     );
     if (line !== hoveredLine) onHoverLine(line);
+  };
+
+  const canZoomIn = stepZoom(zoom, 1) !== zoom;
+  const canZoomOut = stepZoom(zoom, -1) !== zoom;
+  const zoomIn = () => {
+    if (canZoomIn) applyZoom(stepZoom(zoom, 1));
+  };
+  const zoomOut = () => {
+    if (canZoomOut) applyZoom(stepZoom(zoom, -1));
+  };
+  const resetZoom = () => {
+    if (zoom !== 1) applyZoom(1);
   };
 
   return (
@@ -274,6 +391,37 @@ function PreviewImage({
           className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Undo2 className="size-4" />
+        </button>
+        <span className="mx-0.5 h-5 w-px bg-line-soft" aria-hidden="true" />
+        <button
+          type="button"
+          onClick={zoomOut}
+          disabled={!fitSize || !canZoomOut}
+          aria-label="Zoom out"
+          title="Zoom out (Ctrl/⌘ + scroll)"
+          className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <ZoomOut className="size-4" />
+        </button>
+        <button
+          type="button"
+          onClick={resetZoom}
+          disabled={!fitSize || zoom === 1}
+          aria-label="Fit page to window"
+          title="Fit page to window"
+          className="grid h-8 min-w-11 place-items-center rounded-md px-1 text-[10px] font-medium tabular-nums text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-default disabled:opacity-60"
+        >
+          {Math.round(zoom * 100)}%
+        </button>
+        <button
+          type="button"
+          onClick={zoomIn}
+          disabled={!fitSize || !canZoomIn}
+          aria-label="Zoom in"
+          title="Zoom in (Ctrl/⌘ + scroll)"
+          className="grid size-8 place-items-center rounded-md text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <ZoomIn className="size-4" />
         </button>
       </div>
 
@@ -313,28 +461,64 @@ function PreviewImage({
         </div>
       ) : (
         <div
-          className="relative max-w-full"
-          onMouseMove={handleMouseMove}
-          onMouseLeave={onHoverEnd}
+          ref={viewportRef}
+          className="relative max-h-[52vh] w-full overflow-auto rounded-[2px] md:max-h-[calc(90vh-13rem)]"
         >
-          <img
-            ref={imageRef}
-            src={previewUrl(documentId, page, imageVersion)}
-            alt={`Page ${page} of the scanned document`}
-            onLoad={() => setLoaded(true)}
-            onError={() => setFailed(true)}
-            className={cn(
-              "block max-h-[52vh] w-auto max-w-full rounded-[2px] border border-[#cfc7b6] bg-white object-contain shadow-[0_2px_4px_rgb(60_50_30/0.12),0_18px_36px_-18px_rgb(60_50_30/0.45)] transition-opacity duration-200 md:max-h-[calc(90vh-13rem)]",
-              loaded ? "opacity-100" : "opacity-0",
-            )}
-          />
-          {pageText && loaded ? (
-            <OcrBoxes pageText={pageText} showBoxes={showBoxes} hoveredLine={hoveredLine} />
-          ) : null}
+          <div
+            className={cn("flex min-h-[300px]", zoom > 1 ? "w-max min-w-full" : "w-full")}
+            style={{ padding: PREVIEW_PADDING }}
+          >
+            <div
+              className={cn("relative m-auto shrink-0", fitSize ? "visible" : "invisible")}
+              style={
+                fitSize ? { width: displayWidth, height: displayHeight } : { width: 0, height: 0 }
+              }
+              onMouseMove={handleMouseMove}
+              onMouseLeave={onHoverEnd}
+            >
+              <img
+                ref={imageRef}
+                src={previewUrl(documentId, page, imageVersion)}
+                alt={`Page ${page} of the scanned document`}
+                onLoad={(event) => {
+                  const target = event.currentTarget;
+                  setNaturalSize({ width: target.naturalWidth, height: target.naturalHeight });
+                  setLoaded(true);
+                }}
+                onError={() => setFailed(true)}
+                className={cn(
+                  "block h-full w-full rounded-[2px] border border-[#cfc7b6] bg-white object-contain shadow-[0_2px_4px_rgb(60_50_30/0.12),0_18px_36px_-18px_rgb(60_50_30/0.45)] transition-opacity duration-200",
+                  loaded ? "opacity-100" : "opacity-0",
+                )}
+              />
+              {pageText && loaded ? (
+                <OcrBoxes pageText={pageText} showBoxes={showBoxes} hoveredLine={hoveredLine} />
+              ) : null}
+            </div>
+          </div>
         </div>
       )}
     </div>
   );
+}
+
+function fitPreviewSize(
+  natural: { width: number; height: number },
+  maxWidth: number,
+  maxHeight: number,
+) {
+  if (natural.width <= 0 || natural.height <= 0 || maxWidth <= 0 || maxHeight <= 0) {
+    return null;
+  }
+  const scale = Math.min(maxWidth / natural.width, maxHeight / natural.height);
+  return { width: natural.width * scale, height: natural.height * scale };
+}
+
+function stepZoom(current: number, direction: 1 | -1): number {
+  if (direction > 0) {
+    return ZOOM_LEVELS.find((level) => level > current) ?? current;
+  }
+  return [...ZOOM_LEVELS].reverse().find((level) => level < current) ?? current;
 }
 
 function OcrBoxes({
@@ -347,43 +531,58 @@ function OcrBoxes({
   hoveredLine: number | null;
 }) {
   const activeLine = hoveredLine != null ? pageText.lines[hoveredLine] : undefined;
-  const activeGeometry = activeLine
-    ? normalizedBox(activeLine.box, pageText.image_width, pageText.image_height)
-    : null;
+  const activeGeometry = useMemo(
+    () =>
+      activeLine
+        ? normalizedBox(activeLine.box, pageText.image_width, pageText.image_height)
+        : null,
+    [activeLine, pageText.image_width, pageText.image_height],
+  );
+  const [dimGeometry, setDimGeometry] = useState<BoxGeometry | null>(activeGeometry);
+  if (activeGeometry && activeGeometry !== dimGeometry) {
+    setDimGeometry(activeGeometry);
+  }
 
   return (
     <div
       className="pointer-events-none absolute inset-0 overflow-hidden rounded-[2px]"
       aria-hidden="true"
     >
-      {activeGeometry ? (
-        <>
-          <span
-            className="absolute inset-x-0 top-0 bg-[#14201b]/45"
-            style={{ height: `${activeGeometry.top * 100}%` }}
-          />
-          <span
-            className="absolute inset-x-0 bottom-0 bg-[#14201b]/45"
-            style={{ height: `${(1 - activeGeometry.bottom) * 100}%` }}
-          />
-          <span
-            className="absolute left-0 bg-[#14201b]/45"
-            style={{
-              top: `${activeGeometry.top * 100}%`,
-              width: `${activeGeometry.left * 100}%`,
-              height: `${(activeGeometry.bottom - activeGeometry.top) * 100}%`,
-            }}
-          />
-          <span
-            className="absolute right-0 bg-[#14201b]/45"
-            style={{
-              top: `${activeGeometry.top * 100}%`,
-              width: `${(1 - activeGeometry.right) * 100}%`,
-              height: `${(activeGeometry.bottom - activeGeometry.top) * 100}%`,
-            }}
-          />
-        </>
-      ) : null}
+      <div
+        className={cn(
+          "absolute inset-0 transition-opacity duration-150 ease-out",
+          activeGeometry ? "opacity-100" : "opacity-0",
+        )}
+      >
+        {dimGeometry ? (
+          <>
+            <span
+              className="absolute inset-x-0 top-0 bg-[#14201b]/45"
+              style={{ height: `${dimGeometry.top * 100}%` }}
+            />
+            <span
+              className="absolute inset-x-0 bottom-0 bg-[#14201b]/45"
+              style={{ height: `${(1 - dimGeometry.bottom) * 100}%` }}
+            />
+            <span
+              className="absolute left-0 bg-[#14201b]/45"
+              style={{
+                top: `${dimGeometry.top * 100}%`,
+                width: `${dimGeometry.left * 100}%`,
+                height: `${(dimGeometry.bottom - dimGeometry.top) * 100}%`,
+              }}
+            />
+            <span
+              className="absolute right-0 bg-[#14201b]/45"
+              style={{
+                top: `${dimGeometry.top * 100}%`,
+                width: `${(1 - dimGeometry.right) * 100}%`,
+                height: `${(dimGeometry.bottom - dimGeometry.top) * 100}%`,
+              }}
+            />
+          </>
+        ) : null}
+      </div>
       {pageText.lines.map((line, index) => {
         const geometry = normalizedBox(line.box, pageText.image_width, pageText.image_height);
         if (!geometry) return null;
@@ -394,10 +593,8 @@ function OcrBoxes({
             key={index}
             style={percentBoxStyle(geometry)}
             className={cn(
-              "absolute rounded-[2px] border transition-[background-color,border-color,box-shadow] duration-100",
-              active
-                ? "border-2 border-[#0b7a72] bg-[#0f766e]/20 shadow-[0_0_0_1.5px_rgb(255_255_255/0.95),0_0_0_3.5px_rgb(15_118_110/0.5),0_0_18px_rgb(15_118_110/0.35)]"
-                : "border border-[#0f766e]/70 bg-[#0f766e]/10",
+              "absolute rounded-[2px] transition-colors duration-100",
+              active ? "bg-[#0f766e]/20" : "border border-[#0f766e]/70 bg-[#0f766e]/10",
             )}
           />
         );
@@ -649,10 +846,8 @@ function OcrTextPanel({
                   data-ocr-line={index}
                   onMouseEnter={() => onHoverLine(index)}
                   className={cn(
-                    "flex items-start gap-2 rounded border-l-2 px-2 py-1.5 transition-colors",
-                    hoveredLine === index
-                      ? "border-accent bg-accent-soft/80"
-                      : "border-transparent hover:bg-paper-deep/60",
+                    "flex items-start gap-2 rounded px-2 py-1.5 transition-colors",
+                    hoveredLine === index ? "bg-accent-soft/80" : "hover:bg-paper-deep/60",
                   )}
                 >
                   <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[11.5px] leading-[1.55] text-ink">
