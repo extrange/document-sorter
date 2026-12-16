@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 
 import pymupdf as fitz
+import pytest
 from app.main import create_app
 from app.services.pdf import extract_text_by_page
 from fastapi.testclient import TestClient
@@ -156,6 +157,24 @@ def test_manual_page_rotation(settings, scanned_pdf: Path) -> None:
         assert preview.status_code == 200
         image = Image.open(io.BytesIO(preview.content))
         assert image.width > image.height
+
+        # Detail crop: left half of the rotated (595x420pt) page at w=600.
+        detail = client.get(
+            f"/api/documents/{document_id}/pages/2/preview/detail",
+            params={"x0": 0, "y0": 0, "x1": 0.5, "y1": 1, "w": 600},
+        )
+        assert detail.status_code == 200, detail.text
+        detail_image = Image.open(io.BytesIO(detail.content))
+        assert detail_image.width == 600
+        assert detail_image.height == pytest.approx(847, abs=3)
+
+        invalid = client.get(
+            f"/api/documents/{document_id}/pages/2/preview/detail",
+            params={"x0": 0.5, "y0": 0, "x1": 0.5, "y1": 1},
+        )
+        assert invalid.status_code == 422
+        missing = client.get(f"/api/documents/{document_id}/pages/2/preview/detail")
+        assert missing.status_code == 422
 
         response = client.get(f"/api/documents/{document_id}/files/ocr.pdf")
         rotated_path = Path(settings.data_dir) / "rotated-ocr.pdf"

@@ -22,7 +22,12 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { getErrorMessage, previewUrl } from "@/api/client";
+import {
+  getErrorMessage,
+  previewDetailUrl,
+  previewUrl,
+  type PreviewDetailRect,
+} from "@/api/client";
 import { usePageText } from "@/api/hooks";
 import type { PageText } from "@/api/types";
 import { Button } from "@/components/ui/Button";
@@ -237,6 +242,20 @@ function PreviewImage({
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  // High-resolution viewport crop fetched when the display size (zoom × DPR)
+  // exceeds the base preview's pixel width; the base image stays underneath.
+  const [detail, setDetail] = useState<{
+    key: number;
+    rect: PreviewDetailRect;
+    src: string;
+  } | null>(null);
+  const [pendingDetail, setPendingDetail] = useState<{
+    key: number;
+    rect: PreviewDetailRect;
+    src: string;
+  } | null>(null);
+  const detailTokenRef = useRef(0);
+  const detailTimerRef = useRef<number | null>(null);
   const [layout, setLayout] = useState({ width: 0, maxHeight: 0 });
   const [zoom, setZoom] = useState(1);
   const [panning, setPanning] = useState(false);
@@ -451,6 +470,94 @@ function PreviewImage({
     if (zoom !== 1) applyZoom(1);
   };
 
+  const detailSrcRef = useRef<string | null>(null);
+  const pendingSrcRef = useRef<string | null>(null);
+
+  const clearDetail = useCallback(() => {
+    detailSrcRef.current = null;
+    pendingSrcRef.current = null;
+    setDetail(null);
+    setPendingDetail(null);
+  }, []);
+
+  const scheduleDetail = useCallback(() => {
+    if (!loaded || !naturalSize) return;
+    const viewport = viewportRef.current;
+    const image = imageRef.current;
+    if (!viewport || !image) return;
+    const viewportRect = viewport.getBoundingClientRect();
+    const imageRect = image.getBoundingClientRect();
+    if (imageRect.width <= 0 || imageRect.height <= 0) return;
+    const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
+    let x0 = clamp01(
+      (Math.max(viewportRect.left, imageRect.left) - imageRect.left) / imageRect.width,
+    );
+    let x1 = clamp01(
+      (Math.min(viewportRect.right, imageRect.right) - imageRect.left) / imageRect.width,
+    );
+    let y0 = clamp01(
+      (Math.max(viewportRect.top, imageRect.top) - imageRect.top) / imageRect.height,
+    );
+    let y1 = clamp01(
+      (Math.min(viewportRect.bottom, imageRect.bottom) - imageRect.top) / imageRect.height,
+    );
+    if (x1 <= x0 || y1 <= y0) return;
+    // Pad the crop so small pans/zooms do not immediately re-render.
+    const padX = (x1 - x0) * 0.25;
+    const padY = (y1 - y0) * 0.25;
+    x0 = clamp01(x0 - padX);
+    x1 = clamp01(x1 + padX);
+    y0 = clamp01(y0 - padY);
+    y1 = clamp01(y1 + padY);
+    const neededWidth = (x1 - x0) * imageRect.width * (window.devicePixelRatio || 1);
+    if (neededWidth <= naturalSize.width * 1.02) {
+      clearDetail();
+      return;
+    }
+    const targetWidth = Math.min(4096, Math.ceil(neededWidth));
+    const rect = { x0, y0, x1, y1 };
+    const src = previewDetailUrl(documentId, page, imageVersion, rect, targetWidth);
+    if (src === detailSrcRef.current || src === pendingSrcRef.current) return;
+    if (detailTimerRef.current) window.clearTimeout(detailTimerRef.current);
+    detailTimerRef.current = window.setTimeout(() => {
+      if (src === detailSrcRef.current || src === pendingSrcRef.current) return;
+      detailTokenRef.current += 1;
+      pendingSrcRef.current = src;
+      setPendingDetail({ key: detailTokenRef.current, rect, src });
+    }, 120);
+  }, [loaded, naturalSize, documentId, page, imageVersion, clearDetail]);
+
+  // A rotation changes the underlying page; drop any detail crop immediately.
+  const [prevImageVersion, setPrevImageVersion] = useState(imageVersion);
+  if (prevImageVersion !== imageVersion) {
+    setPrevImageVersion(imageVersion);
+    setDetail(null);
+    setPendingDetail(null);
+  }
+
+  useEffect(() => {
+    detailSrcRef.current = null;
+    pendingSrcRef.current = null;
+  }, [imageVersion]);
+
+  useEffect(() => {
+    scheduleDetail();
+  }, [scheduleDetail, displayWidth, displayHeight]);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || failed) return;
+    viewport.addEventListener("scroll", scheduleDetail, { passive: true });
+    return () => viewport.removeEventListener("scroll", scheduleDetail);
+  }, [scheduleDetail, failed]);
+
+  useEffect(
+    () => () => {
+      if (detailTimerRef.current) window.clearTimeout(detailTimerRef.current);
+    },
+    [],
+  );
+
   return (
     <div className="relative flex min-h-[300px] w-full items-center justify-center">
       <div
@@ -650,6 +757,37 @@ function PreviewImage({
                   loaded ? "opacity-100" : "opacity-0",
                 )}
               />
+              {pendingDetail ? (
+                <img
+                  key={pendingDetail.key}
+                  src={pendingDetail.src}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  onLoad={() => {
+                    detailSrcRef.current = pendingDetail.src;
+                    pendingSrcRef.current = null;
+                    setDetail(pendingDetail);
+                    setPendingDetail(null);
+                  }}
+                  onError={() => {
+                    pendingSrcRef.current = null;
+                    setPendingDetail(null);
+                  }}
+                  className="pointer-events-none absolute opacity-0"
+                  style={detailCropStyle(pendingDetail.rect)}
+                />
+              ) : null}
+              {detail ? (
+                <img
+                  src={detail.src}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  className="pointer-events-none absolute"
+                  style={detailCropStyle(detail.rect)}
+                />
+              ) : null}
               {pageText && loaded ? (
                 <OcrBoxes pageText={pageText} showBoxes={showBoxes} hoveredLine={hoveredLine} />
               ) : null}
@@ -659,6 +797,15 @@ function PreviewImage({
       )}
     </div>
   );
+}
+
+function detailCropStyle(rect: PreviewDetailRect) {
+  return {
+    left: `${rect.x0 * 100}%`,
+    top: `${rect.y0 * 100}%`,
+    width: `${(rect.x1 - rect.x0) * 100}%`,
+    height: `${(rect.y1 - rect.y0) * 100}%`,
+  };
 }
 
 function fitPreviewSize(

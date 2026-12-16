@@ -281,6 +281,32 @@ export function previewUrl(documentId: string, page: number, version?: string): 
   return pageImageUrl(documentId, page, "preview", version);
 }
 
+export interface PreviewDetailRect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** High-resolution crop of the visible page region, rendered server-side (up to 600 DPI). */
+export function previewDetailUrl(
+  documentId: string,
+  page: number,
+  version: string | undefined,
+  rect: PreviewDetailRect,
+  width: number,
+): string {
+  const base = `${API_BASE}/documents/${encodeURIComponent(documentId)}/pages/${page}/preview/detail`;
+  const params = new URLSearchParams();
+  if (version) params.set("v", version);
+  params.set("x0", rect.x0.toFixed(4));
+  params.set("y0", rect.y0.toFixed(4));
+  params.set("x1", rect.x1.toFixed(4));
+  params.set("y1", rect.y1.toFixed(4));
+  params.set("w", String(width));
+  return `${base}?${params.toString()}`;
+}
+
 export function ocrPdfUrl(documentId: string): string {
   return `${API_BASE}/documents/${encodeURIComponent(documentId)}/files/ocr.pdf`;
 }

@@ -39,6 +39,7 @@ from ..services.pdf import (
     apply_page_rotations,
     create_thumbnail,
     inspect_pdf,
+    render_page_detail,
     thumbnail_bucket_directories,
 )
 from ..services.serializers import document_detail, document_paths, document_summary
@@ -232,16 +233,71 @@ def page_preview(request: Request, document_id: str, page_number: int) -> FileRe
     return _page_image(request, document_id, page_number, kind="preview")
 
 
-def _page_image(request: Request, document_id: str, page_number: int, *, kind: str) -> FileResponse:
+@router.get("/{document_id}/pages/{page_number}/preview/detail")
+def page_preview_detail(request: Request, document_id: str, page_number: int) -> Response:
+    """Render the visible region of a page at up to 600 DPI for zoomed previews.
+
+    ``x0``/``y0``/``x1``/``y1`` are fractions of the displayed (rotation-applied)
+    page; ``w`` is the requested crop width in pixels.
+    """
+    base, rotation, _paths = _resolve_page_base(request, document_id, page_number)
+    params = request.query_params
+    fractions: dict[str, float] = {}
+    for name in ("x0", "y0", "x1", "y1"):
+        try:
+            value = float(params.get(name))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=422, detail=f"Parameter {name} must be a number."
+            ) from None
+        fractions[name] = max(0.0, min(1.0, value))
+    if fractions["x1"] <= fractions["x0"] or fractions["y1"] <= fractions["y0"]:
+        raise HTTPException(status_code=422, detail="Detail region is empty.")
+    try:
+        target_width = int(params.get("w", "1024"))
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Parameter w must be an integer.") from None
+    target_width = max(16, min(4096, target_width))
+    try:
+        jpeg = render_page_detail(
+            base,
+            page_number,
+            clip_fraction=(
+                fractions["x0"],
+                fractions["y0"],
+                fractions["x1"],
+                fractions["y1"],
+            ),
+            target_width=target_width,
+            rotation=rotation,
+        )
+    except PdfError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return Response(
+        content=jpeg,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+def _resolve_page_base(
+    request: Request, document_id: str, page_number: int
+) -> tuple[Path, int, dict[str, Path]]:
     row = _get_row(request, document_id)
-    settings = _settings(request)
     if page_number < 1 or page_number > row["page_count"]:
         raise HTTPException(status_code=404, detail="Page not found.")
+    settings = _settings(request)
     paths = document_paths(settings, document_id)
     base = paths["oriented"] if paths["oriented"].exists() else paths["source"]
     if not base.exists():
         raise HTTPException(status_code=404, detail="Source PDF not found.")
     rotation = parse_page_rotations(row["page_rotations_json"]).get(page_number, 0)
+    return base, rotation, paths
+
+
+def _page_image(request: Request, document_id: str, page_number: int, *, kind: str) -> FileResponse:
+    settings = _settings(request)
+    base, rotation, paths = _resolve_page_base(request, document_id, page_number)
     if kind == "preview":
         directory, width = paths["previews"], settings.preview_width
     else:

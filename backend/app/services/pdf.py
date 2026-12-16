@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import logging
 import shutil
 import subprocess
@@ -689,6 +690,58 @@ def create_thumbnail(
         temp = output_path.with_name(f"{output_path.stem}.{uuid.uuid4().hex}.tmp.jpg")
         image.save(temp, format="JPEG", quality=quality, optimize=True)
         temp.replace(output_path)
+    finally:
+        document.close()
+
+
+PREVIEW_DETAIL_MAX_DPI = 600
+_PREVIEW_DETAIL_MAX_SCALE = PREVIEW_DETAIL_MAX_DPI / 72
+_PREVIEW_DETAIL_MAX_PIXELS = 24_000_000
+
+
+def render_page_detail(
+    source: Path,
+    page_number: int,
+    *,
+    clip_fraction: tuple[float, float, float, float],
+    target_width: int,
+    rotation: int = 0,
+    quality: int = 88,
+) -> bytes:
+    """Render a normalized region of a page (fractions of the displayed,
+    rotation-applied page) at up to 600 DPI for the zoomed preview modal."""
+    x0_fraction, y0_fraction, x1_fraction, y1_fraction = clip_fraction
+    document = open_pdf(source)
+    try:
+        if page_number < 1 or page_number > document.page_count:
+            raise PdfError(f"Page {page_number} is outside the document.")
+        page = document.load_page(page_number - 1)
+        rotation = rotation % 360
+        if rotation in {90, 180, 270}:
+            page.set_rotation((page.rotation + rotation) % 360)
+        rect = page.rect
+        clip = fitz.Rect(
+            rect.x0 + x0_fraction * rect.width,
+            rect.y0 + y0_fraction * rect.height,
+            rect.x0 + x1_fraction * rect.width,
+            rect.y0 + y1_fraction * rect.height,
+        )
+        if clip.width <= 0 or clip.height <= 0:
+            raise PdfError("Detail region is empty.")
+        scale = max(0.05, min(_PREVIEW_DETAIL_MAX_SCALE, target_width / clip.width))
+        pixels = clip.width * scale * clip.height * scale
+        if pixels > _PREVIEW_DETAIL_MAX_PIXELS:
+            scale *= (_PREVIEW_DETAIL_MAX_PIXELS / pixels) ** 0.5
+        pixmap = page.get_pixmap(
+            matrix=fitz.Matrix(scale, scale),
+            clip=clip,
+            alpha=False,
+            colorspace=fitz.csRGB,
+        )
+        image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=quality, optimize=True)
+        return buffer.getvalue()
     finally:
         document.close()
 
