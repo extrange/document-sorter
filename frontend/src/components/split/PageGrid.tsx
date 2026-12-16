@@ -951,6 +951,33 @@ export function PageGrid({
           </div>
         </button>
 
+        {selectionMode ? (
+          <div
+            className="absolute z-20 transition-all duration-150"
+            style={{ top: selected ? 18 : 12, left: selected ? 18 : 12 }}
+          >
+            <Tooltip content="Preview page">
+              <button
+                type="button"
+                data-hover-action
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (consumeSuppressedClick(page)) return;
+                  onPreview(page);
+                }}
+                onDragStart={(event) => event.stopPropagation()}
+                aria-label={`Preview page ${page}`}
+                className={cn(
+                  "grid place-items-center rounded-[4px] border border-[#d4ccbc] bg-surface/95 text-ink-soft opacity-0 shadow-sm backdrop-blur-[2px] transition-all duration-150 hover:bg-surface hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:opacity-100 focus-visible:outline-accent group-hover:opacity-100",
+                  actionClass,
+                )}
+              >
+                <Expand className={actionIconClass} />
+              </button>
+            </Tooltip>
+          </div>
+        ) : null}
+
         <div
           className="absolute z-20 flex gap-1 transition-all duration-150"
           style={{ top: selected ? 18 : 12, right: selected ? 18 : 12 }}

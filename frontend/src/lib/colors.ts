@@ -21,12 +21,12 @@ export const SEGMENT_COLORS: SegmentColor[] = [
     name: "Teal",
   },
   {
-    solid: "#2563eb",
-    soft: "#e7efff",
-    border: "#a8c1f7",
-    text: "#1d4fbb",
-    ribbon: "#2563eb",
-    name: "Blue",
+    solid: "#a21caf",
+    soft: "#fae8ff",
+    border: "#e2a3ef",
+    text: "#86198f",
+    ribbon: "#a21caf",
+    name: "Fuchsia",
   },
   {
     solid: "#7c3aed",
@@ -69,20 +69,20 @@ export const SEGMENT_COLORS: SegmentColor[] = [
     name: "Orange",
   },
   {
-    solid: "#0e7490",
-    soft: "#e3f4f8",
-    border: "#94c9d6",
-    text: "#0b6077",
-    ribbon: "#0e7490",
-    name: "Cyan",
+    solid: "#be185d",
+    soft: "#fce7f3",
+    border: "#f3a6c8",
+    text: "#9d174d",
+    ribbon: "#be185d",
+    name: "Pink",
   },
   {
-    solid: "#4338ca",
-    soft: "#ebe9ff",
-    border: "#aaa3ef",
-    text: "#382eaa",
-    ribbon: "#4338ca",
-    name: "Indigo",
+    solid: "#a16207",
+    soft: "#fdf6d7",
+    border: "#e8ce8a",
+    text: "#854d0e",
+    ribbon: "#a16207",
+    name: "Gold",
   },
   {
     solid: "#4d7c0f",
@@ -96,9 +96,10 @@ export const SEGMENT_COLORS: SegmentColor[] = [
 
 /**
  * Reserved solely for selection affordances (mat fill, selected border,
- * selector check, count badge). Deliberately a desaturated steel blue that
- * appears in no segment palette entry, so selection never reads as a
- * subdocument color.
+ * selector check, count badge). Deliberately a desaturated steel blue:
+ * the segment palette above contains no blue hues at all (its hues jump
+ * from teal straight to violet), so blue always reads as selection and
+ * never as a subdocument color. Keep it that way when editing the palette.
  */
 export const SELECTION_COLOR = "#3d6ea5";
 
