@@ -856,7 +856,6 @@ export function PageGrid({
               width={thumbWidth}
               alt={`Page ${page} preview`}
               className="absolute inset-0 h-full w-full"
-              imageClassName="object-cover object-top"
             />
 
             {excluded ? (

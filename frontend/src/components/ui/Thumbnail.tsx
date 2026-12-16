@@ -50,7 +50,7 @@ export function Thumbnail({
           onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
           className={cn(
-            "h-full w-full object-cover object-top transition-opacity duration-200",
+            "h-full w-full object-contain transition-opacity duration-200",
             loaded ? "opacity-100" : "opacity-0",
             imageClassName,
           )}
