@@ -313,6 +313,25 @@ export function SplitPage() {
     setAnchorPage(null);
   };
 
+  // Escape clears the selection (in addition to closing any dialog/menu).
+  // Text fields keep their own Escape behavior (e.g. cancel title editing).
+  useEffect(() => {
+    if (!selectedPages.size) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest("input, textarea, select, [contenteditable='true']")
+      )
+        return;
+      setSelectedPages(new Set());
+      setAnchorPage(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedPages.size]);
+
   const renameDocument = (documentId: string, title: string) => {
     update((current) => updateDocumentTitle(current, documentId, title));
   };
