@@ -25,6 +25,14 @@ function numericQuery(query: string): number | null {
   return Number.isSafeInteger(value) ? value : null;
 }
 
+function firstPageOf(document: Segment): number | null {
+  let first: number | null = null;
+  for (const page of document.pages) {
+    if (first == null || page < first) first = page;
+  }
+  return first;
+}
+
 export function filterAndSortDocuments(
   documents: Segment[],
   query: string,
@@ -34,9 +42,17 @@ export function filterAndSortDocuments(
     .map((document, index) => ({ document, index }))
     .filter(({ document, index }) => matchesDocumentQuery(document, index, query));
 
-  if (sort === "source") return indexed;
-
   return indexed.sort((left, right) => {
+    if (sort === "source") {
+      // Order by the subdocument's first page in the source; subdocuments
+      // with no pages yet go last. Creation order breaks ties.
+      const leftFirst = firstPageOf(left.document);
+      const rightFirst = firstPageOf(right.document);
+      if (leftFirst == null && rightFirst == null) return left.index - right.index;
+      if (leftFirst == null) return 1;
+      if (rightFirst == null) return -1;
+      return leftFirst - rightFirst || left.index - right.index;
+    }
     if (sort === "title") {
       const titleOrder = (left.document.title || `Document ${left.index + 1}`).localeCompare(
         right.document.title || `Document ${right.index + 1}`,
