@@ -2,6 +2,7 @@ export type OcrStatus = "not_started" | "queued" | "running" | "done" | "failed"
 
 export interface HealthInfo {
   status: string;
+  version: string;
   engine: string;
   device: string;
 }

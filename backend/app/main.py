@@ -58,6 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict:
         return {
             "status": "ok",
+            "version": app.version,
             "engine": engine_label(app_settings),
             "device": app_settings.ocr_device,
         }

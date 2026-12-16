@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -35,6 +36,8 @@ interface DocumentSidebarProps {
   analysis: SplitAnalysis;
   imageVersion?: string;
   selectedDocumentId?: string;
+  sort: DocumentSort;
+  onSortChange: (sort: DocumentSort) => void;
   expandedDocumentId?: string | null;
   highlightedDocumentId?: string | null;
   syncDocumentId?: string | null;
@@ -75,6 +78,8 @@ export function DocumentSidebar({
   analysis,
   imageVersion,
   selectedDocumentId,
+  sort,
+  onSortChange,
   expandedDocumentId = null,
   highlightedDocumentId,
   syncDocumentId,
@@ -93,7 +98,14 @@ export function DocumentSidebar({
   onSplitFirst,
 }: DocumentSidebarProps) {
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<DocumentSort>("source");
+  const [measuredHeights, setMeasuredHeights] = useState<Record<string, number>>({});
+  const reportRowHeight = useCallback((key: string, height: number) => {
+    setMeasuredHeights((current) => {
+      const existing = current[key];
+      if (existing != null && Math.abs(existing - height) < 2) return current;
+      return { ...current, [key]: height };
+    });
+  }, []);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(480);
   const [viewportWidth, setViewportWidth] = useState(288);
@@ -131,12 +143,17 @@ export function DocumentSidebar({
       const expanded = selectedDocumentId === document.id || expandedDocumentId === document.id;
       const titleLines = titleLineCount(document.title, index, viewportWidth);
       const compactHeight = 42 + titleLines * 17 + 4;
-      const height = expanded ? compactHeight + (pages.length ? 94 : 82) : compactHeight;
+      const estimatedHeight = expanded ? compactHeight + (pages.length ? 94 : 82) : compactHeight;
+      // Rows report their true height when content overflows the estimate
+      // (keyed by expanded state and list width); never shrink below it.
+      const measuredHeight =
+        measuredHeights[`${document.id}|${expanded ? "x" : "c"}|${viewportWidth}`];
+      const height = Math.max(estimatedHeight, measuredHeight ?? 0);
       const previous = rows[rows.length - 1];
       const offset = previous ? previous.offset + previous.height + ROW_GAP : 0;
       return [...rows, { document, index, offset, height, expanded, pages, titleLines }];
     }, []);
-  }, [visible, analysis, selectedDocumentId, expandedDocumentId, viewportWidth]);
+  }, [visible, analysis, selectedDocumentId, expandedDocumentId, viewportWidth, measuredHeights]);
 
   const totalHeight = metrics.length
     ? metrics[metrics.length - 1].offset + metrics[metrics.length - 1].height
@@ -260,7 +277,7 @@ export function DocumentSidebar({
             id="document-sort"
             value={sort}
             onChange={(event) => {
-              setSort(event.target.value as DocumentSort);
+              onSortChange(event.target.value as DocumentSort);
               resetScroll();
             }}
             className="h-7 min-w-0 flex-1 rounded-md border border-line bg-surface px-1.5 text-[11px] text-ink-soft shadow-[0_1px_1px_rgb(60_50_30/0.03)] focus:outline-none focus:ring-2 focus:ring-accent/30"
@@ -305,6 +322,8 @@ export function DocumentSidebar({
                 isFirst={metric.index === 0}
                 isLast={metric.index === documents.length - 1}
                 style={{ top: metric.offset, height: metric.height }}
+                measureKey={`${metric.document.id}|${metric.expanded ? "x" : "c"}|${viewportWidth}`}
+                onHeightMeasured={reportRowHeight}
                 onSelectDocument={onSelectDocument}
                 onCardActivate={onCardActivate}
                 onRowHover={handleRowHover}
@@ -345,31 +364,38 @@ export function DocumentSidebar({
         <Plus className="size-3.5" />
         Add subdocument
       </Button>
-
-      <div className="mt-3 shrink-0 rounded-lg border border-line-soft bg-surface-muted px-3 py-2.5">
-        <p className="text-[9.5px] leading-4 text-ink-soft">
-          <span className="font-semibold text-ink">{analysis.assignedCount.toLocaleString()}</span>{" "}
-          assigned · <span className="font-semibold text-ink">{analysis.excludedCount}</span>{" "}
-          excluded ·{" "}
-          <span
-            className={
-              analysis.missingPages.length ? "font-semibold text-warn" : "font-semibold text-ink"
-            }
-          >
-            {analysis.missingPages.length}
-          </span>{" "}
-          missing
-        </p>
-      </div>
     </aside>
   );
 }
 
 function titleLineCount(title: string, index: number, listWidth: number): number {
-  const text = title.trim() || `Document ${index + 1}`;
+  const text = (title.trim() || `Document ${index + 1}`).replace(/\s+/g, " ");
   const available = Math.max(120, listWidth - 64);
-  const charsPerLine = Math.max(12, Math.floor(available / 7.3));
-  return Math.min(4, Math.max(1, Math.ceil(text.length / charsPerLine)));
+  const capacity = Math.max(12, Math.floor(available / 7.3));
+  // Simulate greedy word wrapping (words longer than a line break anywhere,
+  // matching the title's overflow-wrap) so long titles are not undercounted.
+  let lines = 1;
+  let column = 0;
+  for (const word of text.split(" ")) {
+    if (!word) continue;
+    let remaining = word.length;
+    if (column > 0) {
+      if (column + 1 + remaining <= capacity) {
+        column += 1 + remaining;
+        remaining = 0;
+      } else {
+        lines += 1;
+      }
+    }
+    if (remaining > 0) {
+      while (remaining > capacity) {
+        lines += 1;
+        remaining -= capacity;
+      }
+      column = remaining;
+    }
+  }
+  return lines;
 }
 
 function SidebarRow({
@@ -399,6 +425,8 @@ function SidebarRow({
   onMove,
   onDelete,
   onSplitFirst,
+  measureKey,
+  onHeightMeasured,
 }: {
   documentId: string;
   document: Segment;
@@ -426,6 +454,8 @@ function SidebarRow({
   onMove: (documentId: string, direction: -1 | 1) => void;
   onDelete: (document: Segment) => void;
   onSplitFirst: (documentId: string) => void;
+  measureKey: string;
+  onHeightMeasured: (key: string, height: number) => void;
 }) {
   const color = segmentColor(index);
   const previewPages = pages.slice(0, 5);
@@ -451,6 +481,33 @@ function SidebarRow({
     editor.select();
   }, [showEditor]);
 
+  // The virtualized row height is estimated; if the rendered content is
+  // taller (e.g. a long title wraps to more lines than estimated), report
+  // the true height so the card grows to fit instead of clipping. Watching
+  // the content wrapper catches title edits, expansion, and width changes.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const root = rootRef.current;
+    const content = contentRef.current;
+    if (!root || !content) return;
+    const measure = () => {
+      if (root.scrollHeight > root.clientHeight + 1) {
+        const computed = getComputedStyle(root);
+        const needed =
+          root.scrollHeight +
+          Number.parseFloat(computed.paddingBottom) +
+          Number.parseFloat(computed.borderTopWidth) +
+          Number.parseFloat(computed.borderBottomWidth);
+        onHeightMeasured(measureKey, needed);
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [measureKey, onHeightMeasured]);
+
   const startEditing = () => {
     editSnapshotRef.current = document.title;
     editCancelledRef.current = false;
@@ -475,6 +532,7 @@ function SidebarRow({
 
   return (
     <div
+      ref={rootRef}
       onClick={() => {
         if (showEditor) return;
         onCardActivate?.(document.id);
@@ -512,168 +570,170 @@ function SidebarRow({
         selected ? "border-[#bfb6a4] bg-[#fcf9f1]" : "hover:border-[#d2c9b8] hover:bg-[#fdfbf5]",
       )}
     >
-      <div className="flex items-start gap-2">
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onSelectDocument(document.id);
-          }}
-          aria-pressed={selected}
-          aria-label={`Filter the page grid to ${label}`}
-          className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-md text-[10px] font-bold text-white shadow-[0_1px_2px_rgb(60_50_30/0.18)] transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          style={{ backgroundColor: color.solid }}
-        >
-          {index + 1}
-        </button>
-        {showEditor ? (
-          <textarea
-            ref={titleEditorRef}
-            value={document.title}
-            rows={titleLines}
-            aria-label={`Title for subdocument ${index + 1}`}
-            title="Enter to save · Esc to cancel"
-            onClick={(event) => event.stopPropagation()}
-            onChange={(event) => onRename(document.id, event.target.value)}
-            onBlur={commitEditing}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                event.currentTarget.blur();
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                cancelEditing();
-              }
+      <div ref={contentRef}>
+        <div className="flex items-start gap-2">
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onSelectDocument(document.id);
             }}
-            className="min-w-0 flex-1 resize-none overflow-hidden rounded border border-[#b9d7ce] bg-surface px-1 py-0.5 text-[12.5px] font-semibold leading-[17px] text-ink transition-colors [overflow-wrap:anywhere] focus:outline-none"
-            placeholder={`Document ${index + 1}`}
-          />
-        ) : (
-          <p
-            title={label}
-            className="min-w-0 flex-1 px-1 py-0.5 text-[12.5px] font-semibold leading-[17px] text-ink [overflow-wrap:anywhere]"
-          >
-            {label}
-          </p>
-        )}
-      </div>
-
-      <div className="mt-1 flex h-4 items-center gap-1.5 pl-8">
-        <p
-          className="min-w-0 flex-1 truncate text-[9.5px] leading-4 tabular-nums text-ink-faint"
-          title={formatCompactRanges(pages, 12)}
-        >
-          {pages.length ? formatCompactRanges(pages, 4) : "No pages assigned"}
-        </p>
-        {pages.length === 0 ? (
-          <Badge tone="warn" className="shrink-0 px-1.5 py-0 text-[9px]">
-            Empty
-          </Badge>
-        ) : null}
-        {isDropTarget && dragPageCount ? (
-          <span
-            className="shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold text-white"
+            aria-pressed={selected}
+            aria-label={`Filter the page grid to ${label}`}
+            className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-md text-[10px] font-bold text-white shadow-[0_1px_2px_rgb(60_50_30/0.18)] transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             style={{ backgroundColor: color.solid }}
           >
-            Drop to assign {dragPageCount} {dragPageCount === 1 ? "page" : "pages"}
-          </span>
-        ) : null}
-        <span className="shrink-0 rounded-full bg-paper-deep px-1.5 py-0.5 text-[9.5px] font-medium tabular-nums text-ink-soft">
-          {pages.length}
-        </span>
-      </div>
-
-      {expanded ? (
-        <>
-          {previewPages.length ? (
-            <div className="mt-2 flex items-center gap-1 overflow-hidden pl-8">
-              {previewPages.map((page) => (
-                <Thumbnail
-                  key={page}
-                  documentId={documentId}
-                  page={page}
-                  version={imageVersion}
-                  alt={`${label} page ${page}`}
-                  className="page-paper h-[42px] w-[33px] shrink-0 rounded-[2px] border border-[#e1dbcf]"
-                />
-              ))}
-              {pages.length > previewPages.length ? (
-                <span className="ml-1 text-[9px] tabular-nums text-ink-faint">
-                  +{pages.length - previewPages.length}
-                </span>
-              ) : null}
-            </div>
+            {index + 1}
+          </button>
+          {showEditor ? (
+            <textarea
+              ref={titleEditorRef}
+              value={document.title}
+              rows={titleLines}
+              aria-label={`Title for subdocument ${index + 1}`}
+              title="Enter to save · Esc to cancel"
+              onClick={(event) => event.stopPropagation()}
+              onChange={(event) => onRename(document.id, event.target.value)}
+              onBlur={commitEditing}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  event.currentTarget.blur();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  cancelEditing();
+                }
+              }}
+              className="min-w-0 flex-1 resize-none overflow-hidden rounded border border-[#b9d7ce] bg-surface px-1 py-0.5 text-[12.5px] font-semibold leading-[17px] text-ink transition-colors [overflow-wrap:anywhere] focus:outline-none"
+              placeholder={`Document ${index + 1}`}
+            />
           ) : (
-            <div className="ml-8 mt-2 rounded border border-dashed border-[#dbd3c2] px-2 py-1.5 text-[9.5px] leading-4 text-ink-faint">
-              Select pages below, then assign them here.
-            </div>
+            <p
+              title={label}
+              className="min-w-0 flex-1 px-1 py-0.5 text-[12.5px] font-semibold leading-[17px] text-ink [overflow-wrap:anywhere]"
+            >
+              {label}
+            </p>
           )}
+        </div>
 
-          <div className="mt-2 flex items-center gap-0.5 border-t border-line-soft pl-7 pt-1.5">
-            <SidebarAction
-              label="Move up"
-              disabled={isFirst}
-              onClick={(event) => {
-                event.stopPropagation();
-                onMove(document.id, -1);
-              }}
+        <div className="mt-1 flex h-4 items-center gap-1.5 pl-8">
+          <p
+            className="min-w-0 flex-1 truncate text-[9.5px] leading-4 tabular-nums text-ink-faint"
+            title={formatCompactRanges(pages, 12)}
+          >
+            {pages.length ? formatCompactRanges(pages, 4) : "No pages assigned"}
+          </p>
+          {pages.length === 0 ? (
+            <Badge tone="warn" className="shrink-0 px-1.5 py-0 text-[9px]">
+              Empty
+            </Badge>
+          ) : null}
+          {isDropTarget && dragPageCount ? (
+            <span
+              className="shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold text-white"
+              style={{ backgroundColor: color.solid }}
             >
-              <ArrowUp className="size-3" />
-            </SidebarAction>
-            <SidebarAction
-              label="Move down"
-              disabled={isLast}
-              onClick={(event) => {
-                event.stopPropagation();
-                onMove(document.id, 1);
-              }}
-            >
-              <ArrowDown className="size-3" />
-            </SidebarAction>
-            <SidebarAction
-              label="Merge with next"
-              disabled={isLast}
-              onClick={(event) => {
-                event.stopPropagation();
-                onMerge(document.id);
-              }}
-            >
-              <Combine className="size-3" />
-            </SidebarAction>
-            <SidebarAction
-              label="Separate first page"
-              disabled={pages.length < 2}
-              onClick={(event) => {
-                event.stopPropagation();
-                onSplitFirst(document.id);
-              }}
-            >
-              <Scissors className="size-3" />
-            </SidebarAction>
-            <SidebarAction
-              label={editing ? "Editing title…" : "Edit title"}
-              disabled={editing}
-              onClick={(event) => {
-                event.stopPropagation();
-                startEditing();
-              }}
-              className="ml-auto"
-            >
-              <Pencil className="size-3" />
-            </SidebarAction>
-            <SidebarAction
-              label="Delete subdocument"
-              danger
-              onClick={(event) => {
-                event.stopPropagation();
-                onDelete(document);
-              }}
-            >
-              <Trash2 className="size-3" />
-            </SidebarAction>
-          </div>
-        </>
-      ) : null}
+              Drop to assign {dragPageCount} {dragPageCount === 1 ? "page" : "pages"}
+            </span>
+          ) : null}
+          <span className="shrink-0 rounded-full bg-paper-deep px-1.5 py-0.5 text-[9.5px] font-medium tabular-nums text-ink-soft">
+            {pages.length}
+          </span>
+        </div>
+
+        {expanded ? (
+          <>
+            {previewPages.length ? (
+              <div className="mt-2 flex items-center gap-1 overflow-hidden pl-8">
+                {previewPages.map((page) => (
+                  <Thumbnail
+                    key={page}
+                    documentId={documentId}
+                    page={page}
+                    version={imageVersion}
+                    alt={`${label} page ${page}`}
+                    className="page-paper h-[42px] w-[33px] shrink-0 rounded-[2px] border border-[#e1dbcf]"
+                  />
+                ))}
+                {pages.length > previewPages.length ? (
+                  <span className="ml-1 text-[9px] tabular-nums text-ink-faint">
+                    +{pages.length - previewPages.length}
+                  </span>
+                ) : null}
+              </div>
+            ) : (
+              <div className="ml-8 mt-2 rounded border border-dashed border-[#dbd3c2] px-2 py-1.5 text-[9.5px] leading-4 text-ink-faint">
+                Select pages below, then assign them here.
+              </div>
+            )}
+
+            <div className="mt-2 flex items-center gap-0.5 border-t border-line-soft pl-7 pt-1.5">
+              <SidebarAction
+                label="Move up"
+                disabled={isFirst}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onMove(document.id, -1);
+                }}
+              >
+                <ArrowUp className="size-3" />
+              </SidebarAction>
+              <SidebarAction
+                label="Move down"
+                disabled={isLast}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onMove(document.id, 1);
+                }}
+              >
+                <ArrowDown className="size-3" />
+              </SidebarAction>
+              <SidebarAction
+                label="Merge with next"
+                disabled={isLast}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onMerge(document.id);
+                }}
+              >
+                <Combine className="size-3" />
+              </SidebarAction>
+              <SidebarAction
+                label="Separate first page"
+                disabled={pages.length < 2}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSplitFirst(document.id);
+                }}
+              >
+                <Scissors className="size-3" />
+              </SidebarAction>
+              <SidebarAction
+                label={editing ? "Editing title…" : "Edit title"}
+                disabled={editing}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  startEditing();
+                }}
+                className="ml-auto"
+              >
+                <Pencil className="size-3" />
+              </SidebarAction>
+              <SidebarAction
+                label="Delete subdocument"
+                danger
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDelete(document);
+                }}
+              >
+                <Trash2 className="size-3" />
+              </SidebarAction>
+            </div>
+          </>
+        ) : null}
+      </div>
     </div>
   );
 }

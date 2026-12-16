@@ -26,7 +26,7 @@ import {
   Undo2,
 } from "lucide-react";
 import type { PageOcrInfo, PageRotationMode, Segment } from "@/api/types";
-import { filterAndSortDocuments } from "@/lib/documentSearch";
+import { filterAndSortDocuments, type DocumentSort } from "@/lib/documentSearch";
 import {
   PAGE_CARD_DEFAULT_WIDTH,
   clampPageCardWidth,
@@ -49,6 +49,7 @@ interface PageGridProps {
   pageOcr: PageOcrInfo;
   pageRotations?: Record<string, number>;
   view: SplitView;
+  documentSort?: DocumentSort;
   filter: SplitFilter;
   selectedPages: Set<number>;
   activePage: number | null;
@@ -190,6 +191,7 @@ export function PageGrid({
   pageOcr,
   pageRotations,
   view,
+  documentSort = "source",
   filter,
   selectedPages,
   activePage,
@@ -366,10 +368,14 @@ export function PageGrid({
       return next;
     }
 
+    // Grouped sections follow the subdocument panel's selected sort.
+    const sortedDocuments = filterAndSortDocuments(documents, "", documentSort).map(
+      ({ document }) => document,
+    );
     const visibleDocuments =
       filter.kind === "document"
-        ? documents.filter((document) => document.id === filter.documentId)
-        : documents;
+        ? sortedDocuments.filter((document) => document.id === filter.documentId)
+        : sortedDocuments;
     for (const document of visibleDocuments) {
       const index = indexById.get(document.id) ?? 0;
       next.push({
@@ -411,7 +417,7 @@ export function PageGrid({
       });
     }
     return next;
-  }, [filter, documents, indexById, analysis]);
+  }, [filter, documents, documentSort, indexById, analysis]);
   const sectionMetrics = useMemo(() => {
     let offset = 0;
     return sections.map((section) => {

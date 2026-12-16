@@ -51,9 +51,11 @@ export function TopBar() {
             <span className="font-display text-[19px] font-semibold leading-none tracking-[-0.01em] text-ink">
               Document Sorter
             </span>
-            <span className="hidden text-[10px] font-medium uppercase tracking-[0.18em] text-ink-faint sm:inline">
-              local
-            </span>
+            {health.data?.version ? (
+              <span className="hidden text-[10px] font-medium text-ink-faint sm:inline">
+                v{health.data.version}
+              </span>
+            ) : null}
           </span>
         </Link>
 

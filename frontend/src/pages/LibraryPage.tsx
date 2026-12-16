@@ -92,9 +92,15 @@ export function LibraryPage() {
                 </p>
                 <h2 className="mt-0.5 font-display text-xl text-ink">Upload a scanned PDF</h2>
               </div>
-              <span className="rounded-full border border-line bg-surface px-2.5 py-1 text-[10px] text-ink-soft">
+              <a
+                href="https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_det"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="PP-OCRv6 medium on Hugging Face"
+                className="rounded-full border border-line bg-surface px-2.5 py-1 text-[10px] text-ink-soft transition-colors hover:border-accent hover:text-accent"
+              >
                 PP-OCRv6 medium
-              </span>
+              </a>
             </div>
             <UploadDropzone />
           </div>

@@ -50,6 +50,7 @@ import {
   unassignPages,
   updateDocumentTitle,
 } from "@/lib/split";
+import type { DocumentSort } from "@/lib/documentSearch";
 import { cn, pluralize } from "@/lib/utils";
 
 interface JumpTarget {
@@ -75,6 +76,7 @@ export function SplitPage() {
   const rotatePages = useRotatePages();
 
   const [view, setView] = useState<SplitView>("source");
+  const [documentSort, setDocumentSort] = useState<DocumentSort>("source");
   const [filter, setFilter] = useState<SplitFilter>({ kind: "all" });
   const [selectedPages, setSelectedPages] = useState<Set<number>>(() => new Set());
   const [anchorPage, setAnchorPage] = useState<number | null>(null);
@@ -639,6 +641,8 @@ export function SplitPage() {
               analysis={analysis}
               imageVersion={imageVersion}
               selectedDocumentId={selectedDocumentId}
+              sort={documentSort}
+              onSortChange={setDocumentSort}
               expandedDocumentId={expandedDocumentId}
               highlightedDocumentId={hoverSync.documentId ?? clickedDocumentSync.documentId}
               syncDocumentId={clickedDocumentSync.documentId}
@@ -708,6 +712,7 @@ export function SplitPage() {
               pageOcr={doc.page_ocr}
               pageRotations={pageRotations}
               view={view}
+              documentSort={documentSort}
               filter={effectiveFilter}
               selectedPages={selectedPages}
               activePage={jumpTarget?.page ?? null}
