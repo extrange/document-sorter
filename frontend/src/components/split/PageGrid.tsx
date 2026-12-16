@@ -340,30 +340,21 @@ export function PageGrid({
   );
   const sections = useMemo<GridSection[]>(() => {
     const next: GridSection[] = [];
-    if (filter.kind === "missing" || filter.kind === "duplicates" || filter.kind === "excluded") {
+    if (filter.kind === "missing" || filter.kind === "excluded") {
       const pages =
         filter.kind === "missing"
           ? analysis.missingPages
-          : filter.kind === "duplicates"
-            ? analysis.duplicatePages
-            : [...analysis.excludedSet].sort((a, b) => a - b);
+          : [...analysis.excludedSet].sort((a, b) => a - b);
       next.push({
         key: filter.kind,
-        title:
-          filter.kind === "missing"
-            ? "Missing pages"
-            : filter.kind === "duplicates"
-              ? "Duplicate pages"
-              : "Excluded pages",
+        title: filter.kind === "missing" ? "Missing pages" : "Excluded pages",
         pages,
         emptyCopy:
           filter.kind === "missing"
             ? "Every page is assigned or excluded."
-            : filter.kind === "duplicates"
-              ? "No page belongs to more than one document."
-              : "No pages are excluded.",
+            : "No pages are excluded.",
         excluded: filter.kind === "excluded",
-        warning: filter.kind !== "excluded",
+        warning: filter.kind === "missing",
       });
       return next;
     }
@@ -629,7 +620,7 @@ export function PageGrid({
                   onChange={(event) => setContextAssignQuery(event.target.value)}
                   placeholder="Search subdocuments"
                   aria-label="Search subdocuments to assign"
-                  className="h-7 w-full rounded border border-line bg-surface px-2 text-[11px] text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-accent/25"
+                  className="h-7 w-full rounded border border-line bg-surface px-2 text-[11px] text-ink placeholder:text-ink-faint focus:outline-none"
                 />
                 <div className="mt-1 max-h-44 overflow-y-auto overscroll-contain">
                   {filterAndSortDocuments(documents, contextAssignQuery, "source").map(
@@ -1256,8 +1247,6 @@ function resolveSourcePages(
     }
     case "missing":
       return analysis.missingPages;
-    case "duplicates":
-      return analysis.duplicatePages;
     case "excluded":
       return [...analysis.excludedSet].sort((a, b) => a - b);
   }

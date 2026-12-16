@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, LoaderCircle, Plus } from "lucide-react";
+import { AlertTriangle, Keyboard, LoaderCircle, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/api/client";
 import {
@@ -16,6 +16,7 @@ import { DocumentSidebar } from "@/components/split/DocumentSidebar";
 import { PageGrid } from "@/components/split/PageGrid";
 import { PagePreviewDialog } from "@/components/split/PagePreviewDialog";
 import { SelectionBar } from "@/components/split/SelectionBar";
+import { ShortcutsDialog } from "@/components/split/ShortcutsDialog";
 import { SplitSubheader } from "@/components/split/SplitSubheader";
 import {
   LEGACY_PAGE_CARD_SIZE_STORAGE_KEY,
@@ -82,6 +83,7 @@ export function SplitPage() {
   const [anchorPage, setAnchorPage] = useState<number | null>(null);
   const [previewPage, setPreviewPage] = useState<number | null>(null);
   const [validationOpen, setValidationOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [yamlDialog, setYamlDialog] = useState<YamlDialogState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Segment | null>(null);
   const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
@@ -334,6 +336,25 @@ export function SplitPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selectedPages.size]);
 
+  // "?" opens the shortcuts cheat sheet, except while typing or while
+  // another dialog already owns the screen.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "?" || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (previewPage != null || validationOpen || yamlDialog || deleteTarget) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest("input, textarea, select, [contenteditable='true']")
+      )
+        return;
+      event.preventDefault();
+      setShortcutsOpen(true);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [previewPage, validationOpen, yamlDialog, deleteTarget]);
+
   const renameDocument = (documentId: string, title: string) => {
     update((current) => updateDocumentTitle(current, documentId, title));
   };
@@ -572,20 +593,16 @@ export function SplitPage() {
         ? documents.find((item) => item.id === effectiveFilter.documentId)?.title || "Document"
         : effectiveFilter.kind === "missing"
           ? "Missing pages"
-          : effectiveFilter.kind === "duplicates"
-            ? "Duplicate pages"
-            : "Excluded pages";
+          : "Excluded pages";
 
   const visibleCount =
     effectiveFilter.kind === "all"
       ? pageCount
       : effectiveFilter.kind === "missing"
         ? analysis.missingPages.length
-        : effectiveFilter.kind === "duplicates"
-          ? analysis.duplicatePages.length
-          : effectiveFilter.kind === "excluded"
-            ? analysis.excludedCount
-            : (documents.find((item) => item.id === effectiveFilter.documentId)?.pages.length ?? 0);
+        : effectiveFilter.kind === "excluded"
+          ? analysis.excludedCount
+          : (documents.find((item) => item.id === effectiveFilter.documentId)?.pages.length ?? 0);
 
   // The SelectionBar's Preview action applies only to a single selected page.
   const singleSelectedPage = selectedPages.size === 1 ? [...selectedPages][0] : null;
@@ -675,11 +692,24 @@ export function SplitPage() {
                   </Badge>
                 ) : null}
               </div>
-              <p className="hidden text-[10px] text-ink-faint md:block">
-                Click to select · Shift for a range · ⌘/Ctrl to add · right-click for actions ·
-                click to preview · hover the box to select · click pages to add/remove while
-                selected · Shift for a range · Ctrl+scroll to resize cards
-              </p>
+              <div className="flex items-center gap-2">
+                <p className="hidden whitespace-nowrap text-[10px] text-ink-faint lg:block">
+                  Click to preview · ⌘/Ctrl+click to select · Right-click for actions
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShortcutsOpen(true)}
+                  aria-haspopup="dialog"
+                  title="Splitter shortcuts (?)"
+                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[10.5px] font-medium text-ink-soft transition-colors hover:bg-paper-deep hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                >
+                  <Keyboard className="size-3.5" />
+                  Shortcuts
+                  <kbd className="hidden rounded border border-line bg-surface px-1 font-sans text-[9px] font-semibold text-ink-faint sm:inline">
+                    ?
+                  </kbd>
+                </button>
+              </div>
             </div>
 
             {!documents.length ? (
@@ -795,6 +825,8 @@ export function SplitPage() {
         documents={documents}
         onJump={jumpToPage}
       />
+
+      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
 
       {yamlDialog ? (
         <YamlDialog

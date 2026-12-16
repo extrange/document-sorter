@@ -6,7 +6,6 @@ import {
   Ban,
   Check,
   CircleDashed,
-  Copy,
   FileDown,
   FileUp,
   Grid2X2,
@@ -140,13 +139,7 @@ export function SplitSubheader({
               label="Missing"
               count={analysis.missingPages.length}
               icon={<CircleDashed className="size-3" />}
-            />
-            <FilterChip
-              active={filter.kind === "duplicates"}
-              onClick={() => onFilterChange({ kind: "duplicates" })}
-              label="Duplicates"
-              count={analysis.duplicatePages.length}
-              icon={<Copy className="size-3" />}
+              warning={analysis.missingPages.length > 0}
             />
             <FilterChip
               active={filter.kind === "excluded"}
@@ -370,6 +363,7 @@ function FilterChip({
   count,
   icon,
   dot,
+  warning = false,
 }: {
   active: boolean;
   onClick: () => void;
@@ -377,6 +371,7 @@ function FilterChip({
   count: number;
   icon?: ReactNode;
   dot?: string;
+  warning?: boolean;
 }) {
   return (
     <button
@@ -386,8 +381,12 @@ function FilterChip({
       className={cn(
         "inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-[10.5px] font-medium transition-colors",
         active
-          ? "border-[#2b3631] bg-[#2b3631] text-[#f7f4ea]"
-          : "border-line bg-surface text-ink-soft hover:border-[#c7bead] hover:text-ink",
+          ? warning
+            ? "border-[#d9a54a] bg-[#f8e6c6] text-[#745533]"
+            : "border-[#2b3631] bg-[#2b3631] text-[#f7f4ea]"
+          : warning
+            ? "border-[#e9c995] bg-warn-soft text-[#87500a] hover:border-[#d9ae6b] hover:bg-[#f8e6c6] hover:text-[#745533]"
+            : "border-line bg-surface text-ink-soft hover:border-[#c7bead] hover:text-ink",
       )}
     >
       {dot ? (
@@ -399,7 +398,12 @@ function FilterChip({
       ) : null}
       {icon}
       <span className="max-w-[160px] truncate">{label}</span>
-      <span className={cn("tabular-nums", active ? "text-[#d7d2c4]" : "text-ink-faint")}>
+      <span
+        className={cn(
+          "tabular-nums",
+          warning ? "text-warn" : active ? "text-[#d7d2c4]" : "text-ink-faint",
+        )}
+      >
         {count.toLocaleString()}
       </span>
     </button>

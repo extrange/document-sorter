@@ -68,9 +68,11 @@ button:not(:disabled) {
   cursor: pointer;
 }
 
-:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--color-accent) 75%, white);
-  outline-offset: 2px;
+@layer base {
+  :focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--color-accent) 75%, white);
+    outline-offset: 2px;
+  }
 }
 
 /* Quiet scrollbars that suit the paper palette. */
