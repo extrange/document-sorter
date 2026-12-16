@@ -34,7 +34,7 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { clamp, cn } from "@/lib/utils";
 
-const ZOOM_LEVELS = [1, 1.25, 1.5, 2, 2.5, 3, 4];
+const ZOOM_LEVELS = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8];
 const PREVIEW_PADDING = 12;
 const WHEEL_ZOOM_THRESHOLD = 24;
 
