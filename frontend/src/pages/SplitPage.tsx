@@ -152,7 +152,8 @@ export function SplitPage() {
       documents.find((item) => item.id === documentId)?.pages ??
       [];
     setExpandedDocumentId(documentId);
-    setSelectedPages(new Set(pages));
+    // Clicking a subdocument only expands it and scrolls to its first page;
+    // it no longer selects the subdocument's pages.
     const firstPage = pages.length ? Math.min(...pages) : null;
     setAnchorPage(firstPage);
     if (firstPage != null) {
